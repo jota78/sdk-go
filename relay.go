@@ -363,7 +363,13 @@ func (r *IDRelay) AccountLocks(ctx context.Context, t *Transport, address string
 		args["kind"] = q.Kind
 	}
 	if q.Limit != 0 || q.Offset != 0 {
-		args["page"] = map[string]any{"offset": q.Offset, "limit": q.Limit}
+		// The module takes a page only with both members. Limit zero is the node's default page of 100
+		// (api.md, section 1), also for the pages after the first.
+		limit := q.Limit
+		if limit == 0 {
+			limit = 100
+		}
+		args["page"] = map[string]any{"offset": q.Offset, "limit": limit}
 	}
 	raw, err := r.Read(ctx, t, "accountLocks", args)
 	if err != nil {
