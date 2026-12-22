@@ -559,3 +559,30 @@ func TestAllTypesFollowTheMilestone(t *testing.T) {
 	}
 	_ = d.Release(ctx)
 }
+
+// A text that is not UTF-8 is refused: JSON carries its bytes to the module as U+FFFD, and the
+// draft would commit to another text than the caller's. A U+FFFD that the caller wrote stays.
+func TestDraftRefusesTextThatIsNotUTF8(t *testing.T) {
+	e := newTNEnv(t)
+	ctx := t.Context()
+	alice, bob := e.account("alice"), e.account("bob")
+	outputs := []IDRecipient{{Address: bob.Address, Amount: "1000000000000000000"}}
+	spec := func(name string) IDAssetSpec {
+		return IDAssetSpec{Name: name, Symbol: "GOLD", Decimals: 6, Supply: "1000000"}
+	}
+	for _, text := range []string{"caf\u00e9 7", "caf\ufffd 7"} {
+		draft := e.mustDraft(e.chain.DraftTransfer(ctx, alice.Address, 2, outputs, e.withMemo(text)))
+		if read, _ := e.finish(draft, "transfer", IDSigner{Account: alice}); read.Memo != text {
+			t.Fatalf("memo %q was signed as %q", text, read.Memo)
+		}
+		e.finish(e.mustDraft(e.chain.DraftAssetCreate(ctx, alice.Address, 2, spec(text), e.opts())), "asset-create", IDSigner{Account: alice})
+	}
+	for _, text := range []string{"caf\xe9 7", "caf\xc3"} {
+		if draft, err := e.chain.DraftTransfer(ctx, alice.Address, 2, outputs, e.withMemo(text)); errorCode(err) != "InvalidArgument" {
+			t.Errorf("memo %q: draft %+v, error %v", text, draft, err)
+		}
+		if draft, err := e.chain.DraftAssetCreate(ctx, alice.Address, 2, spec(text), e.opts()); errorCode(err) != "InvalidArgument" {
+			t.Errorf("asset name %q: draft %+v, error %v", text, draft, err)
+		}
+	}
+}

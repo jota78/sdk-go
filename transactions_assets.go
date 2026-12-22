@@ -55,6 +55,9 @@ func (c *IDChain) DraftBurnAsset(ctx context.Context, sender string, nonce uint6
 // DraftAssetCreate prepares a new native asset whose authority is the sender. The whole supply is
 // credited at the creation. The id of the new asset is the draft's CreatedAsset.
 func (c *IDChain) DraftAssetCreate(ctx context.Context, sender string, nonce uint64, spec IDAssetSpec, o IDDraftOptions) (*IDDraft, error) {
+	if err := textField("asset name", spec.Name); err != nil {
+		return nil, err
+	}
 	return c.draft(ctx, "idDraftAssetCreate", sender, nonce, o, map[string]any{"spec": spec})
 }
 
