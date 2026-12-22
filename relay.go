@@ -35,7 +35,7 @@ type IDRelay struct {
 	sdk           *SDK
 	handle        uint32
 	mu            sync.Mutex
-	checked       map[string]uint32 // the relays held to the chain, with the module session of each
+	checked       map[string]uint32 // the relays held to the chain, with the module session of each; nil once released
 }
 
 // ConnectRelay reads the configuration of the relays of t and holds the answer to the chain c pins.
@@ -101,7 +101,11 @@ func (r *IDRelay) gate(t *Transport) func(context.Context, string) error {
 	return func(ctx context.Context, url string) error {
 		r.mu.Lock()
 		_, known := r.checked[url]
+		released := r.checked == nil
 		r.mu.Unlock()
+		if released {
+			return relayReleased()
+		}
 		if known {
 			return nil
 		}
@@ -111,8 +115,11 @@ func (r *IDRelay) gate(t *Transport) func(context.Context, string) error {
 		}
 		r.mu.Lock()
 		defer r.mu.Unlock()
-		if _, again := r.checked[url]; again {
+		if _, again := r.checked[url]; again || r.checked == nil {
 			_ = r.sdk.call(context.Background(), "idRelayRelease", map[string]any{"relay": handle}, nil)
+			if !again {
+				return relayReleased()
+			}
 			return nil
 		}
 		r.checked[url] = handle
@@ -120,7 +127,12 @@ func (r *IDRelay) gate(t *Transport) func(context.Context, string) error {
 	}
 }
 
-// Release forgets the relay.
+// relayReleased is the error of a request on a relay that was released.
+func relayReleased() error {
+	return &Error{Code: "InvalidArgument", Message: "relay is released"}
+}
+
+// Release forgets the relay. A read afterwards fails with InvalidArgument and sends nothing.
 func (r *IDRelay) Release(ctx context.Context) error {
 	r.mu.Lock()
 	handles := []uint32{r.handle}

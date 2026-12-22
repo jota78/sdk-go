@@ -170,3 +170,52 @@ func TestFailoverChecksTheIdentityOfEachRelayItUses(t *testing.T) {
 		t.Fatalf("the second relay was asked for its configuration %d times and for fees %d times", second.count("/network/configuration"), second.count("/network/fees"))
 	}
 }
+
+// A read on a released relay is an error and sends nothing. A read whose relay is released while it
+// checks the relay it fails over to is the same error.
+func TestAReadOnAReleasedRelayIsRefused(t *testing.T) {
+	e := newTNEnv(t)
+	ctx := t.Context()
+	if _, err := e.idRelay.Read(ctx, e.transport, "networkFees", nil); err != nil {
+		t.Fatalf("before the release: %v", err)
+	}
+	if err := e.idRelay.Release(ctx); err != nil {
+		t.Fatal(err)
+	}
+	asked := e.relay.count()
+	if _, err := e.idRelay.Read(ctx, e.transport, "networkFees", nil); errorCode(err) != "InvalidArgument" {
+		t.Fatalf("after the release: %v", err)
+	}
+	if e.relay.count() != asked {
+		t.Fatal("a released relay was asked")
+	}
+
+	good := testnetConfiguration(t, tnGenesis)
+	first := newIdentityRelay(t, map[string][]byte{"/network/configuration": good})
+	var release func()
+	second := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		release()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(good)
+	}))
+	t.Cleanup(second.Close)
+	profile := NewIDDevnet(IDDevnetOptions{Relays: []string{first.URL + "/api", second.URL + "/api"}, ChainID: "17668", GenesisHash: tnGenesis})
+	chain, err := e.s.LoadIDChain(ctx, profile, testnetNetwork(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = chain.Release(context.Background()) })
+	transport := transportOf(t, e.s, TransportOptions{}, profile.API.Relays...)
+	relay, err := chain.ConnectRelay(ctx, transport)
+	if err != nil {
+		t.Fatal(err)
+	}
+	released := 0
+	release = func() {
+		released++
+		_ = relay.Release(context.Background())
+	}
+	if _, err = relay.Read(ctx, transport, "networkFees", nil); errorCode(err) != "InvalidArgument" || released != 1 {
+		t.Fatalf("released %d times during the read: %v", released, err)
+	}
+}

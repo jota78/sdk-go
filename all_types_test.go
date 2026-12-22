@@ -53,6 +53,12 @@ func (r *tnRelay) set(path string, answer any) {
 	}
 }
 
+func (r *tnRelay) count() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.requests)
+}
+
 func (r *tnRelay) last(path string) tnRequest {
 	r.mu.Lock()
 	defer r.mu.Unlock()
