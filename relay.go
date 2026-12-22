@@ -28,8 +28,8 @@ import (
 //   - asset {assetId}, assetList {creator?, symbol?, page?}, assetExits {assetId, page?};
 //   - networkStatus, networkFees, networkOptions, block, blockTransaction (includeRaw, historyVersion), mempoolTransaction.
 type IDRelay struct {
-	// Configuration is the relay's /network/configuration answer as the relay sent it. Pass it as
-	// IDDraftOptions.Configuration so that drafts follow the milestone in force.
+	// Configuration is the relay's /network/configuration answer as the relay sent it when it was
+	// connected. A later milestone does not change it: DraftOptions reads the one in force.
 	Configuration json.RawMessage
 	chain         *IDChain
 	sdk           *SDK
@@ -232,15 +232,19 @@ func (r *IDRelay) Read(ctx context.Context, t *Transport, operation string, args
 	return decoded, err
 }
 
-// DraftOptions returns o with the relay's configuration and the fees that judge the next block, so
-// that drafts follow the milestone in force: operations whose switch is off are refused as the
-// node refuses them, and the fee is held to the floor.
+// DraftOptions returns o with the relay's configuration and the fees that judge the next block, both
+// read now, so that drafts follow the milestone in force: operations whose switch is off are refused
+// as the node refuses them, and the fee is held to the floor.
 func (r *IDRelay) DraftOptions(ctx context.Context, t *Transport, o IDDraftOptions) (IDDraftOptions, error) {
+	_, configuration, err := r.Raw(ctx, t, "networkConfiguration", nil)
+	if err != nil {
+		return o, err
+	}
 	_, fees, err := r.Raw(ctx, t, "networkFees", nil)
 	if err != nil {
 		return o, err
 	}
-	o.Configuration, o.NetworkFees = r.Configuration, fees
+	o.Configuration, o.NetworkFees = configuration, fees
 	return o, nil
 }
 

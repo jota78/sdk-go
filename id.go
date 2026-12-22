@@ -77,6 +77,9 @@ type IDChain struct {
 // one p pins is ChainMismatch. A chain id or genesis hash that p leaves unpinned is pinned to the
 // description's, for the relays and the finality sessions opened on the chain.
 func (s *SDK) LoadIDChain(ctx context.Context, p Profile, network json.RawMessage) (*IDChain, error) {
+	if err := checkNetworkObject(network); err != nil {
+		return nil, err
+	}
 	var out struct {
 		Handle  uint32  `json:"handle"`
 		Summary IDChain `json:"summary"`

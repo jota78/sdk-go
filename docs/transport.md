@@ -90,9 +90,10 @@ exactly when the answer says the rules are enforced. For now it is read from the
 to the chain the profile pins (a relay of another chain is `WrongChain`) and returns an `IDRelay`.
 A profile that pins only the chain id, or nothing, takes the identity of the network file given to
 `LoadIDChain`, genesis hash included, so the first relay is held to it too.
-`IDRelay.Configuration` is the raw answer. `IDRelay.DraftOptions(ctx, transport, options)` adds the
-configuration and the network fees to the options of a draft, so that the draft follows the milestone
-in force (the asset release's switches, fee floors and limits) as the node does.
+`IDRelay.Configuration` is the raw answer of that moment. `IDRelay.DraftOptions(ctx, transport, options)`
+reads the configuration and the network fees and adds them to the options of a draft, so that the draft
+follows the milestone in force (the asset release's switches, fee floors and limits) as the node does.
+Call it again for a later draft: the options do not change when a milestone begins.
 
 `IDRelay.Read(ctx, transport, operation, args)` prepares one of the node's operations in the module,
 sends it through the transport (so the relay list, pacing and backoff above apply), and returns the

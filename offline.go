@@ -15,7 +15,7 @@ type IDOfflineChain struct {
 
 // Check the network object before crossing the JSON boundary. A map decoder
 // would silently replace an earlier chain pin with a later one.
-func checkOfflineNetwork(network json.RawMessage) error {
+func checkNetworkObject(network json.RawMessage) error {
 	invalid := &Error{Code: "InvalidNetwork", Message: "expected a single network object with unique fields"}
 	if len(network) > maxJSON || !json.Valid(network) {
 		return invalid
@@ -41,7 +41,7 @@ func checkOfflineNetwork(network json.RawMessage) error {
 // pins. ChainID, GenesisHash and Hrp ("ice") are all required. Use a synthetic
 // identity and disposable keys. This does not enable a live mainnet profile.
 func (s *SDK) LoadIDOfflineChain(ctx context.Context, pin ChainIdentity, network json.RawMessage) (*IDOfflineChain, error) {
-	if err := checkOfflineNetwork(network); err != nil {
+	if err := checkNetworkObject(network); err != nil {
 		return nil, err
 	}
 	var out struct {

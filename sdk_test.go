@@ -116,6 +116,13 @@ func TestIDProfile(t *testing.T) {
 	if _, err = s.LoadIDChain(ctx, NewIDDevnet(IDDevnetOptions{Relays: []string{"http://127.0.0.1:4003/api"}, ChainID: "1"}), network); errorCode(err) != "ChainMismatch" {
 		t.Fatal(err)
 	}
+	// A description that is not one JSON object, or that states a field twice, is malformed.
+	twice := append([]byte(`{"chainId": 27668, `), bytes.TrimPrefix(bytes.TrimSpace(network), []byte("{"))...)
+	for _, malformed := range [][]byte{nil, []byte("<html>"), network[:len(network)/2], []byte("[]"), []byte("{}"), twice} {
+		if _, err = s.LoadIDChain(ctx, pinned, malformed); errorCode(err) != "InvalidNetwork" {
+			t.Errorf("network %.40q: %v", malformed, err)
+		}
+	}
 	chain, err := s.LoadIDChain(ctx, pinned, network)
 	if err != nil || chain.ChainID != "27668" || chain.Hrp != "tice" {
 		t.Fatal(chain, err)

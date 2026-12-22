@@ -73,8 +73,9 @@ func NewTimeLockWindow(epochUnix int64, blockTime, roundSlots uint32, tipMs, now
 	return w, nil
 }
 
-// TimeLockWindow reads the network's status and holds it to the relay's configuration: the earliest
-// unlock slot a time-locked transfer may name now. Pass the current time (time.Now()).
+// TimeLockWindow reads the relay's configuration and the network's status, and holds one to the
+// other: the earliest unlock slot a time-locked transfer may name now. Pass the current time
+// (time.Now()).
 func (r *IDRelay) TimeLockWindow(ctx context.Context, t *Transport, now time.Time) (IDTimeLockWindow, error) {
 	var configuration struct {
 		EpochUnix int64 `json:"epoch_unix"`
@@ -83,7 +84,11 @@ func (r *IDRelay) TimeLockWindow(ctx context.Context, t *Transport, now time.Tim
 			Active    uint32 `json:"activeValidators"`
 		} `json:"milestone"`
 	}
-	if err := json.Unmarshal(r.Configuration, &configuration); err != nil || configuration.Milestone.BlockTime == 0 || configuration.Milestone.Active == 0 {
+	_, stated, err := r.Raw(ctx, t, "networkConfiguration", nil)
+	if err != nil {
+		return IDTimeLockWindow{}, err
+	}
+	if err = json.Unmarshal(stated, &configuration); err != nil || configuration.Milestone.BlockTime == 0 || configuration.Milestone.Active == 0 {
 		return IDTimeLockWindow{}, &Error{Code: "BadResponse", Message: "the relay's configuration does not state the block time and the validators of a round"}
 	}
 	_, body, err := r.Raw(ctx, t, "networkStatus", nil)

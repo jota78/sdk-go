@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 var tnStamp = map[string]any{"index": 1, "hash": tnGenesis}
@@ -249,5 +250,58 @@ func TestHistoryRefusalIsBounded(t *testing.T) {
 		relay, transport, _ := connectHistory(t, steps...)
 		_, err := relay.Read(t.Context(), transport, "block", nil)
 		checkHistoryRefusal(t, err, "history_version_required")
+	}
+}
+
+// The options of a draft and the window of a time lock are read from the relay each time: a
+// milestone that begins after the relay was connected decides from then on. The answer is held to
+// the chain each time.
+func TestTheRulesFollowAMilestoneThatBeginsAfterTheConnection(t *testing.T) {
+	later := tnFile(t, "network-configuration.testnet.answer.json")
+	e := newTNEnvWith(t, func(configuration map[string]any) {
+		milestone := configuration["milestone"].(map[string]any)
+		milestone["seedbed.assets"], milestone["activeValidators"] = false, 21
+	})
+	ctx := t.Context()
+	alice := e.account("alice")
+	create := func() error {
+		options, err := e.idRelay.DraftOptions(ctx, e.transport, IDDraftOptions{Memo: "kept"})
+		if err != nil {
+			return err
+		}
+		draft, err := e.chain.DraftAssetCreate(ctx, alice.Address, 2, IDAssetSpec{Name: "Gold", Symbol: "GOLD", Decimals: 6, Supply: "1000000"}, options)
+		if err != nil {
+			return err
+		}
+		if draft.Preview.Memo != "kept" {
+			t.Fatalf("memo %q", draft.Preview.Memo)
+		}
+		return draft.Release(ctx)
+	}
+	var status map[string]any
+	if err := json.Unmarshal(tnFile(t, "network-status.enforced.answer.json"), &status); err != nil {
+		t.Fatal(err)
+	}
+	status["metadata"].(map[string]any)["chain_id"] = 17668
+	status["genesis_block_identifier"].(map[string]any)["hash"] = tnGenesis
+	e.relay.set("/network/status", status)
+	seats := func() uint32 {
+		window, err := e.idRelay.TimeLockWindow(ctx, e.transport, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return window.RoundSlots
+	}
+
+	if err := create(); errorCode(err) != "BuildRefused" || seats() != 21 {
+		t.Fatalf("before the milestone: %v, %d seats", err, seats())
+	}
+	e.relay.set("/network/configuration", later)
+	if err := create(); err != nil || seats() != 53 {
+		t.Fatalf("after the milestone: %v, %d seats", err, seats())
+	}
+	e.relay.set("/network/configuration", testnetConfiguration(t, otherGenesis))
+	if err := create(); errorCode(err) != "WrongChain" {
+		t.Fatalf("a relay that now states another chain: %v", err)
 	}
 }
