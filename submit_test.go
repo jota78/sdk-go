@@ -2,6 +2,7 @@ package iceroot
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -47,9 +48,8 @@ func submitTestSetup(t *testing.T) (*tnEnv, IDSignedTransaction, []byte, []byte,
 	return e, signed, cfg, fees, verdict
 }
 
-func startSubmitRelay(t *testing.T, cfg, fees []byte, submitCount *atomic.Int32, submitHandler http.HandlerFunc) *httptest.Server {
-	t.Helper()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+func submitRelayHandler(cfg, fees []byte, submitCount *atomic.Int32, submitHandler http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
 		switch strings.TrimPrefix(r.URL.Path, "/api") {
 		case "/network/configuration":
 			w.Header().Set("Content-Type", "application/json")
@@ -63,7 +63,12 @@ func startSubmitRelay(t *testing.T, cfg, fees []byte, submitCount *atomic.Int32,
 		default:
 			http.NotFound(w, r)
 		}
-	}))
+	}
+}
+
+func startSubmitRelay(t *testing.T, cfg, fees []byte, submitCount *atomic.Int32, submitHandler http.HandlerFunc) *httptest.Server {
+	t.Helper()
+	server := httptest.NewServer(submitRelayHandler(cfg, fees, submitCount, submitHandler))
 	t.Cleanup(server.Close)
 	return server
 }
@@ -86,8 +91,9 @@ func connectMultiRelay(t *testing.T, s *SDK, opts TransportOptions, urls ...stri
 	return relay, transport
 }
 
-// Submit asks the next relay only when the first certainly did not take the transactions
-// (no connection could be made, another chain, or persistent HTTP 429). Any uncertain failure
+// Submit asks the next relay only when the first certainly did not take the transactions (no
+// connection could be made, another chain, a node that did not read them, or persistent HTTP 429).
+// Any uncertain failure
 // is returned at once without asking another relay, while reads keep their failover.
 func TestSubmitFailoverPolicy(t *testing.T) {
 	e, signed, cfg, fees, alreadyInPool := submitTestSetup(t)
@@ -106,6 +112,7 @@ func TestSubmitFailoverPolicy(t *testing.T) {
 
 	gatewayHTML := "<html><h1>504 Gateway Timeout</h1></html>"
 	unavailable503 := `{"code":6001,"message":"unavailable","retriable":true}`
+	syncing := `{"code":4000,"message":"node_syncing","retriable":true}`
 
 	t.Run("uncertain failures return immediately without asking next relay", func(t *testing.T) {
 		deadTarget := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
@@ -164,6 +171,11 @@ func TestSubmitFailoverPolicy(t *testing.T) {
 				handler:  writeReply(http.StatusServiceUnavailable, "application/json", unavailable503),
 				wantCode: "Node",
 				wantNode: 6001,
+			},
+			{
+				name:     "node_syncing with another status",
+				handler:  writeReply(http.StatusInternalServerError, "application/json", syncing),
+				wantCode: "BadResponse",
 			},
 			{
 				name:     "proxy 504 HTML",
@@ -245,6 +257,16 @@ func TestSubmitFailoverPolicy(t *testing.T) {
 				wantCode:    "NodeUnavailable",
 				fastBackoff: true,
 			},
+			{
+				// net/http repeats a request with this header by itself when a kept connection is
+				// lost. The repetition cannot connect, but the first request was written.
+				name: "lost connection of a request the HTTP client repeats",
+				handler: func(w http.ResponseWriter, r *http.Request) {
+					_ = r.Context().Value(http.ServerContextKey).(*http.Server).Close()
+				},
+				opts:     TransportOptions{Headers: http.Header{"Idempotency-Key": {"1"}}},
+				wantCode: "NodeUnavailable",
+			},
 		}
 
 		for _, tc := range cases {
@@ -312,6 +334,77 @@ func TestSubmitFailoverPolicy(t *testing.T) {
 				t.Fatalf("unreachable first relay: err=%v second=%d answer=%s", err, secondAsked.Load(), answer)
 			}
 		})
+
+		for name, reply := range map[string]http.HandlerFunc{
+			"node_syncing":  writeReply(http.StatusServiceUnavailable, "application/json", syncing),
+			"not_supported": writeReply(http.StatusNotImplemented, "application/json", `{"code":5003,"message":"not_supported","retriable":false}`),
+		} {
+			t.Run("first relay answers "+name, func(t *testing.T) {
+				var firstAsked, secondAsked atomic.Int32
+				one := startSubmitRelay(t, cfg, fees, &firstAsked, reply)
+				two := startSubmitRelay(t, cfg, fees, &secondAsked, writeReply(http.StatusUnprocessableEntity, "application/json", string(alreadyInPool)))
+				relay, transport := connectMultiRelay(t, e.s, TransportOptions{}, one.URL+"/api", two.URL+"/api")
+
+				answer, err := relay.Submit(ctx, transport, signed)
+				if err != nil || firstAsked.Load() != 1 || secondAsked.Load() != 1 || !strings.Contains(string(answer), "already_in_pool") {
+					t.Fatalf("%s: err=%v first=%d second=%d answer=%s", name, err, firstAsked.Load(), secondAsked.Load(), answer)
+				}
+			})
+		}
+
+		t.Run("no relay reads the transactions", func(t *testing.T) {
+			for _, relays := range []int{1, 2} {
+				var asked atomic.Int32
+				var urls []string
+				for range relays {
+					urls = append(urls, startSubmitRelay(t, cfg, fees, &asked, writeReply(http.StatusServiceUnavailable, "application/json", syncing)).URL+"/api")
+				}
+				relay, transport := connectMultiRelay(t, e.s, TransportOptions{}, urls...)
+				_, body, err := relay.Raw(ctx, transport, "submit", map[string]any{"transactions": []string{hexOf(signed.Bytes)}})
+				if errorCode(err) != "Node" || string(body) != syncing || asked.Load() != int32(relays) {
+					t.Fatalf("%d relays: err=%v asked=%d body=%s", relays, err, asked.Load(), body)
+				}
+			}
+		})
+
+		// The first relay's port still takes connections, but the TLS handshake fails or gets no
+		// answer, so no request can be written.
+		for _, down := range []string{"fails", "gets no answer"} {
+			t.Run("first relay's TLS handshake "+down, func(t *testing.T) {
+				var firstAsked, secondAsked atomic.Int32
+				var broken atomic.Bool
+				unblock := make(chan struct{})
+				one := httptest.NewUnstartedServer(submitRelayHandler(cfg, fees, &firstAsked, writeReply(http.StatusUnprocessableEntity, "application/json", string(alreadyInPool))))
+				one.TLS = &tls.Config{GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) {
+					if !broken.Load() {
+						return nil, nil
+					}
+					if down == "gets no answer" {
+						<-unblock
+					}
+					return nil, errors.New("no handshake")
+				}}
+				one.StartTLS()
+				t.Cleanup(one.Close)
+				t.Cleanup(func() { close(unblock) })
+				two := startSubmitRelay(t, cfg, fees, &secondAsked, writeReply(http.StatusUnprocessableEntity, "application/json", string(alreadyInPool)))
+				client := one.Client()
+				client.Timeout = 500 * time.Millisecond
+				client.Transport.(*http.Transport).DisableKeepAlives = true
+				relay, transport := connectMultiRelay(t, e.s, TransportOptions{HTTP: client}, one.URL+"/api", two.URL+"/api")
+
+				broken.Store(true)
+				answer, err := relay.Submit(ctx, transport, signed)
+				if err != nil || firstAsked.Load() != 0 || secondAsked.Load() != 1 || !strings.Contains(string(answer), "already_in_pool") {
+					t.Fatalf("no handshake: err=%v first=%d second=%d answer=%s", err, firstAsked.Load(), secondAsked.Load(), answer)
+				}
+				// Once it works again, the first relay is asked first again.
+				broken.Store(false)
+				if _, err := relay.Submit(ctx, transport, signed); err != nil || firstAsked.Load() != 1 || secondAsked.Load() != 1 {
+					t.Fatalf("handshake again: err=%v first=%d second=%d", err, firstAsked.Load(), secondAsked.Load())
+				}
+			})
+		}
 
 		t.Run("first relay stays rate limited with long Retry-After", func(t *testing.T) {
 			var firstAsked, secondAsked atomic.Int32
@@ -496,8 +589,8 @@ func TestSubmitConcurrentWithRelease(t *testing.T) {
 
 // Low-level Transport.Send follows the same rule for /transaction/submit: uncertain outcomes
 // return the first relay's error or 5xx answer immediately without asking the next relay, while
-// unreachable dial failures and persistent HTTP 429 still move to the next relay, and reads keep
-// normal failover.
+// unreachable dial failures, a syncing node and persistent HTTP 429 still move to the next relay,
+// and reads keep normal failover.
 func TestSubmitViaTransportSendFollowsSameRule(t *testing.T) {
 	s := testSDK(t)
 	ctx := t.Context()
@@ -597,11 +690,16 @@ func TestSubmitViaTransportSendFollowsSameRule(t *testing.T) {
 		}
 	})
 
-	t.Run("unreachable or rate-limited relay still moves to the second relay", func(t *testing.T) {
-		for _, mode := range []string{"unreachable", "rate-limited"} {
+	t.Run("unreachable, syncing or rate-limited relay still moves to the second relay", func(t *testing.T) {
+		for _, mode := range []string{"unreachable", "syncing", "rate-limited"} {
 			t.Run(mode, func(t *testing.T) {
 				var secondAsked atomic.Int32
 				one := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					if mode == "syncing" {
+						w.WriteHeader(http.StatusServiceUnavailable)
+						_, _ = w.Write([]byte(`{"code":4000,"message":"node_syncing","retriable":true}`))
+						return
+					}
 					w.Header().Set("Retry-After", "3600")
 					w.WriteHeader(http.StatusTooManyRequests)
 				}))

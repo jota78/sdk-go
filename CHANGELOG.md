@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `IDRelay.Submit` and `Transport.Send` for `/transaction/submit` also move to the next relay when the TLS handshake fails, when no connection comes about before the client's timeout, and when the node answers `node_syncing` (HTTP 503) or `not_supported` (HTTP 501), which it says before it reads the transactions. A submission that was written once and that the HTTP client repeats by itself (an `Idempotency-Key` header) is no longer sent to another relay when that repetition cannot connect.
 - `IDChain.WaitFinal` asks again when a web server in front of the relay answers HTTP 502, 503 or 504 with a page of its own.
 - `Transport.Send` also applies the single-relay rule to `/transaction/submit` requests, moving to the next relay only when no connection could be established or the relay stays rate limited.
 - `IDRelay.Submit` (and direct `IDRelay.Read` or `IDRelay.Raw` calls with `"submit"`) now moves to the next relay only when the current relay certainly did not take the transactions (no connection could be established, wrong chain, or persistent HTTP 429). Lost connections, server errors, redirects, and unreadable or oversized answers are returned immediately as uncertain outcomes; reads keep failover across relays.

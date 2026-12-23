@@ -251,7 +251,7 @@ func (r *IDRelay) exchange(ctx context.Context, t *Transport, url, operation str
 	}
 	var decoded json.RawMessage
 	err = r.sdk.call(ctx, "idCallDecode", map[string]any{"call": call.Handle, "status": response.Status, "headers": headers, "body": response.Body}, &decoded)
-	return decoded, response, false, err
+	return decoded, response, unsent, err
 }
 
 // Read prepares operation (see IDRelay), sends it through t and returns the decoded answer.
@@ -283,11 +283,13 @@ func (r *IDRelay) DraftOptions(ctx context.Context, t *Transport, o IDDraftOptio
 // nonce.
 //
 // Unlike reads, Submit asks the next relay only when the current one certainly did not take the
-// transactions: no connection could be made, the relay serves another chain, or it stays rate
-// limited (HTTP 429). Any other failure (a lost connection, a server error such as the node's
-// "unavailable", a redirect, or an answer that cannot be read) is returned at once because the
-// outcome is unknown: look the transactions up (mempoolTransaction, blockTransaction) or re-send
-// the same signed transactions before creating a new one.
+// transactions: no connection could be made, the relay serves another chain, its node did not read
+// them (node_syncing or not_supported), or it stays rate limited (HTTP 429). Any other failure (a
+// lost connection, a server error such as the node's "unavailable", a redirect, or an answer that
+// cannot be read) is returned at once because the outcome is unknown: look the transactions up
+// (mempoolTransaction, blockTransaction) or re-send the same signed transactions before creating a
+// new one. A refusal of a repeated send does not settle the first one: look the transaction up then
+// too.
 func (r *IDRelay) Submit(ctx context.Context, t *Transport, transactions ...IDSignedTransaction) (json.RawMessage, error) {
 	encoded := make([]string, len(transactions))
 	for i, transaction := range transactions {

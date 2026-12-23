@@ -20,8 +20,9 @@ follows no redirect, whatever its `CheckRedirect` says, and an answer that came 
 than the one asked (a doer of another type that followed a redirect itself) is refused as a
 redirect. `Transport.Send` does not check which chain a relay serves: that is for the caller, from
 the answers, as is checking or retrying uncertain submissions. For `/transaction/submit`,
-`Transport.Send` moves to the next relay only when no connection could be established or the relay
-stays rate limited (HTTP 429), returning any other failure or server error answer immediately so an
+`Transport.Send` moves to the next relay only when no connection could be established, the node
+answers that it did not read the transactions (`node_syncing` or `not_supported`) or the relay stays
+rate limited (HTTP 429), returning any other failure or server error answer immediately so an
 uncertain submission is not sent to another relay (look the transaction up or re-send the same
 signed bytes before making a new one).
 
@@ -123,13 +124,15 @@ reason). An entry in `invalid` with the refusal `already_in_pool` or `already_co
 that transaction was already accepted into the mempool or confirmed on chain: do not treat it as
 not sent or build a replacement transaction at the next nonce. `Submit` (and direct `Read` or
 `Raw` calls with `"submit"`) asks the next relay only when the current relay certainly did not take
-the transactions: no connection could be established (a dial or DNS lookup error before any
-response), the relay serves another chain, or it stays rate limited (HTTP 429). Any other failure
-(a lost connection, a server error such as the node's `unavailable`, a redirect, an oversized or
-unreadable answer, or an error from a custom `HTTPDoer` that does not prove dialing failed) is
-returned at once because the outcome is unknown: look the transactions up (`mempoolTransaction`,
-`blockTransaction`) or re-send the same signed transactions before creating a new one. Reads keep
-their failover across relays.
+the transactions: no connection could be established (a dial, DNS lookup or TLS handshake error, or
+a host that does not answer in time), the relay serves another chain, its node answers before it
+reads them (`node_syncing`, code `4000` with HTTP 503, or `not_supported`, code `5003` with HTTP
+501), or it stays rate limited (HTTP 429). Any other failure (a lost connection, a server error such
+as the node's `unavailable`, a redirect, an oversized or unreadable answer, or an error from a
+custom `HTTPDoer` that does not prove that no connection was made) is returned at once because the
+outcome is unknown: look the transactions up (`mempoolTransaction`, `blockTransaction`) or re-send
+the same signed transactions before creating a new one. A refusal of a repeated send does not settle
+the first one: look the transaction up then too. Reads keep their failover across relays.
 
 ## Transaction history v1
 

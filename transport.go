@@ -173,8 +173,9 @@ func (t *Transport) throttle(ctx context.Context) error {
 // relay's: its error, or its server error's answer.
 //
 // For /transaction/submit, Send moves to the next relay only when no connection could be
-// established or the relay stays rate limited (HTTP 429): a dropped connection, server error,
-// redirect, or oversized answer is returned at once so an uncertain submission is not sent to
+// established, the node says that it did not read the transactions (node_syncing or not_supported)
+// or the relay stays rate limited (HTTP 429): a dropped connection, any other server error, a
+// redirect, or an oversized answer is returned at once so an uncertain submission is not sent to
 // another relay.
 //
 // Send does not check which chain a relay serves. A caller that takes the answers of whichever
@@ -226,6 +227,9 @@ func (t *Transport) tryRelays(ctx context.Context, gate func(context.Context, st
 				return response, relay, err
 			}
 			last, answer = err, nil
+			if response.Status != 0 {
+				answer, answerFrom = &response, relay
+			}
 			continue
 		}
 		if serverError(response) {
@@ -264,7 +268,8 @@ func (t *Transport) attemptRead(ctx context.Context, relay string, request NodeR
 }
 
 // attemptOnce sends request to relay alone and also reports whether the relay certainly did not
-// take the request (no connection could be established, or it stayed rate limited with HTTP 429).
+// take the request (no connection could be established, the node answered before it read the
+// request, or the relay stayed rate limited with HTTP 429).
 func (t *Transport) attemptOnce(ctx context.Context, relay string, request NodeRequest, retried *bool) (NodeResponse, bool, error) {
 	allowBackoff := retried == nil || !*retried
 	for attempt := uint32(0); ; attempt++ {
@@ -276,7 +281,7 @@ func (t *Transport) attemptOnce(ctx context.Context, relay string, request NodeR
 			return NodeResponse{}, unsent, err
 		}
 		if response.Status != http.StatusTooManyRequests {
-			return response, false, nil
+			return response, refusedUnread(response), nil
 		}
 		seconds := retryAfterSeconds(response.Headers)
 		args := map[string]any{"attempt": attempt, "retryAfterMs": nil}
@@ -302,6 +307,22 @@ func (t *Transport) attemptOnce(ctx context.Context, relay string, request NodeR
 			return NodeResponse{}, false, err
 		}
 	}
+}
+
+// refusedUnread reports whether response is an error the node gives before it reads a submission:
+// node_syncing (code 4000, HTTP 503) or not_supported (code 5003, HTTP 501).
+func refusedUnread(response NodeResponse) bool {
+	if response.Status != http.StatusServiceUnavailable && response.Status != http.StatusNotImplemented {
+		return false
+	}
+	var node struct {
+		Code uint32 `json:"code"`
+	}
+	if json.Unmarshal([]byte(response.Body), &node) != nil {
+		return false
+	}
+	return response.Status == http.StatusServiceUnavailable && node.Code == 4000 ||
+		response.Status == http.StatusNotImplemented && node.Code == 5003
 }
 
 // retryAfterSeconds reads the first Retry-After as the core does: whole seconds, or nothing.
@@ -342,8 +363,14 @@ func (t *Transport) fetch(ctx context.Context, relay string, request NodeRequest
 	// Answers are read as they are sent. Go's transport decompresses an answer when it asked
 	// for compression itself, and naming an encoding stops that for any transport.
 	req.Header.Set("Accept-Encoding", "identity")
-	var responded atomic.Bool
+	// A request that asked for a connection and never got one was not sent: the host does not answer,
+	// or the TLS handshake failed. One whose headers were written may have arrived, even when the
+	// HTTP client then sent it again by itself and could not connect.
+	var asked, connected, wrote, responded atomic.Bool
 	trace := &httptrace.ClientTrace{
+		GetConn:              func(string) { asked.Store(true) },
+		GotConn:              func(httptrace.GotConnInfo) { connected.Store(true) },
+		WroteHeaders:         func() { wrote.Store(true) },
 		GotFirstResponseByte: func() { responded.Store(true) },
 	}
 	req = req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
@@ -352,7 +379,8 @@ func (t *Transport) fetch(ctx context.Context, relay string, request NodeRequest
 		if ctx.Err() != nil {
 			return NodeResponse{}, false, ctx.Err()
 		}
-		unsent := !responded.Load() && dialFailed(err, req.URL.String())
+		unsent := !responded.Load() && !wrote.Load() &&
+			(asked.Load() && !connected.Load() || dialFailed(err, req.URL.String()))
 		return NodeResponse{}, unsent, unavailable(request.Method+" "+target, err)
 	}
 	// A doer that followed a redirect by itself answers from another URL than the one asked: its
