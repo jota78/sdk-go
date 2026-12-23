@@ -25,7 +25,8 @@ was sent can mean uncertain acceptance, so look the transaction up before sendin
 The transport keeps the core's bounds (`transportLimits`), as its Rust and TypeScript clients do.
 A relay is unavailable for a request when it cannot be reached, when it answers with a redirect,
 which is never followed, or with a server error (HTTP 5xx), when it declares or sends an answer
-longer than 8 MiB, or when it stays rate limited. The next relay is then asked. `IDRelay` and
+longer than 8 MiB, or when it stays rate limited. The next relay is then asked, except by
+`IDRelay.Submit` (below). `IDRelay` and
 `IDChain.WaitFinal` hold every relay they fail over to to the chain first, by that relay's own
 `/network/configuration`, once: a relay that serves another chain, even one of the same network name,
 is skipped and its answers are never used. When no other relay
@@ -112,8 +113,12 @@ account, by role and kind, a page at a time) and `Lock` (missing locks report `l
 `IDValidatorSnapshotAnswer`, `IDIndexerStatus`) decode extended fields and leave omitted fields
 `nil`. `Submit` sends 1 to 40 signed transactions and returns one verdict for each: accepted,
 broadcast, excess (allowing repeated hashes under pool limits) and invalid (with a refusal
-reason). A transport failure after the request was sent can mean the transaction was accepted: look it
-up (`mempoolTransaction`, `blockTransaction`) before sending it again.
+reason). An invalid one with the refusal `already_in_pool` or `already_confirmed` is there: it was
+sent before. `Submit` asks the next relay only when this one certainly did not take the transactions:
+it could not be reached, serves another chain or stays rate limited. Any other failure (a lost
+connection, a server error, an unreadable answer) is returned at once and can mean that they were
+accepted: send the same signed transactions again, or look them up (`mempoolTransaction`,
+`blockTransaction`), before a new one is made.
 
 ## Transaction history v1
 

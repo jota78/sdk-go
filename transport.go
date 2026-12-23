@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/http"
 	"slices"
 	"strconv"
@@ -179,14 +180,14 @@ func (t *Transport) Send(ctx context.Context, request NodeRequest) (NodeResponse
 // is set, it is asked before a relay is used; a relay it refuses is unavailable for the request, as
 // one that cannot be reached, and the next is tried. The outcome is then the last relay's error.
 func (t *Transport) sendFrom(ctx context.Context, request NodeRequest, gate func(context.Context, string) error) (NodeResponse, string, error) {
-	return t.tryRelays(ctx, gate, func(url string) (NodeResponse, error) {
+	return t.tryRelays(ctx, gate, false, func(url string) (NodeResponse, error) {
 		return t.attempt(ctx, url, request)
 	})
 }
 
 // tryRelays runs exchange only after the relay has passed the chain check.
 // A session-dependent request must be prepared for the URL actually tried.
-func (t *Transport) tryRelays(ctx context.Context, gate func(context.Context, string) error, exchange func(string) (NodeResponse, error)) (NodeResponse, string, error) {
+func (t *Transport) tryRelays(ctx context.Context, gate func(context.Context, string) error, once bool, exchange func(string) (NodeResponse, error)) (NodeResponse, string, error) {
 	var last error
 	var answer *NodeResponse
 	var answerFrom string
@@ -201,6 +202,14 @@ func (t *Transport) tryRelays(ctx context.Context, gate func(context.Context, st
 			}
 		}
 		response, err := exchange(relay)
+		// A request that may be applied by whoever got it goes to another relay only when this one
+		// certainly did not get it: it was never connected to, or it refused the request (HTTP 429).
+		if once {
+			var own *Error
+			if !errors.As(err, &own) || (!own.unsent && own.Code != "RateLimited") {
+				return response, relay, err
+			}
+		}
 		if serverError(response) {
 			last, answer, answerFrom = err, &response, relay
 			continue
@@ -309,7 +318,12 @@ func (t *Transport) fetch(ctx context.Context, relay string, request NodeRequest
 		if ctx.Err() != nil {
 			return NodeResponse{}, ctx.Err()
 		}
-		return NodeResponse{}, unavailable(request.Method+" "+url, err)
+		failed := unavailable(request.Method+" "+url, err)
+		var op *net.OpError
+		if own, ok := failed.(*Error); ok && errors.As(err, &op) && op.Op == "dial" {
+			own.unsent = true
+		}
+		return NodeResponse{}, failed
 	}
 	// A doer that followed a redirect by itself answers from another URL than the one asked: its
 	// answer is not the relay's, and is refused as the redirect it came from.

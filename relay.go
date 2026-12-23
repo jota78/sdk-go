@@ -176,7 +176,7 @@ func (r *IDRelay) Raw(ctx context.Context, t *Transport, operation string, args 
 	if operation == "block" || operation == "blockTransaction" {
 		retried = new(bool)
 	}
-	response, url, err := t.tryRelays(ctx, r.gate(t), func(url string) (NodeResponse, error) {
+	response, url, err := t.tryRelays(ctx, r.gate(t), operation == "submit", func(url string) (NodeResponse, error) {
 		var answer NodeResponse
 		var callErr error
 		decoded, answer, callErr = r.exchange(ctx, t, url, operation, args, retried)
@@ -275,9 +275,14 @@ func (r *IDRelay) DraftOptions(ctx context.Context, t *Transport, o IDDraftOptio
 }
 
 // Submit sends 1 to 40 signed transactions and returns the node's answer (accepted, broadcast,
-// excess and invalid, with a refusal reason for each invalid one). A transport failure after a
-// transaction was sent can mean uncertain acceptance: look the transaction up (mempoolTransaction,
-// blockTransaction) before sending it again.
+// excess and invalid, with a refusal reason for each invalid one). A transaction in invalid with
+// the refusal already_in_pool or already_confirmed is there: it was sent before.
+//
+// The next relay is asked only when this one certainly did not take the transactions: it could not
+// be reached, serves another chain, or stays rate limited. Any other failure (a lost connection, a
+// server error such as the node's "unavailable", an unreadable answer) is returned at once and can
+// mean uncertain acceptance: send the same signed transactions again, or look them up
+// (mempoolTransaction, blockTransaction), before a new one is made.
 func (r *IDRelay) Submit(ctx context.Context, t *Transport, transactions ...IDSignedTransaction) (json.RawMessage, error) {
 	encoded := make([]string, len(transactions))
 	for i, transaction := range transactions {

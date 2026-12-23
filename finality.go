@@ -213,7 +213,7 @@ func (h *waitHistory) send(ctx context.Context, t *Transport, request NodeReques
 			h.plain = request
 			h.versioned = make(map[string]NodeRequest)
 		}
-		response, from, err := t.tryRelays(ctx, gate, func(url string) (NodeResponse, error) {
+		response, from, err := t.tryRelays(ctx, gate, false, func(url string) (NodeResponse, error) {
 			query, ok := h.versioned[url]
 			if !ok {
 				query = h.plain

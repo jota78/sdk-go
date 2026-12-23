@@ -30,6 +30,8 @@ type Error struct {
 	Code    string          `json:"code"`
 	Message string          `json:"message"`
 	Details json.RawMessage `json:"details"`
+	// unsent: no connection was made, so the request certainly did not reach the relay.
+	unsent bool
 }
 
 func (e *Error) Error() string { return e.Code + ": " + e.Message }

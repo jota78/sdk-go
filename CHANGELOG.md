@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `IDRelay.Submit` no longer goes to the next relay after a lost connection, a server error or an unreadable answer. It returned only the last relay's verdict, so a transaction that the first relay had taken read as refused (`already_in_pool`, `bad_nonce`, `pool_full`) without an error. A relay that cannot be reached, serves another chain or stays rate limited is still passed over.
 - `ReadOfferBytes`, `ReadOffer` and `IDSignedOffer.Verify` refuse offers carrying a public key that does not hash to the maker with `BuildRefused` (`problem: "offer-maker"`).
 - `/network/status` decodes `upgrade_required` and future sync stages while preserving the stage name (`IDNetworkStatus`, `IDSyncStage`), so `IDChain.WaitFinal` keeps polling and `IDRelay.TimeLockWindow` succeeds during an activation hold.
 - `/account/received` answer types (`IDReceivedAnswer`, `IDReceivedRow`, `IDReceivedKind`) accept `asset_create`, `time_lock_claim`, `htlc_claim`, `htlc_refund`, `swap` and unknown future kinds.
