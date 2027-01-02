@@ -108,10 +108,16 @@ func ParseNodeTransaction(answer json.RawMessage) (IDNodeTransaction, error) {
 		return IDNodeTransaction{}, &Error{Code: "BadResponse", Message: "the transaction could not be read"}
 	}
 	if wrapped.Transaction != nil {
+		if wrapped.Transaction.TransactionIdentifier.Hash == "" {
+			return IDNodeTransaction{}, &Error{Code: "BadResponse", Message: "the transaction could not be read"}
+		}
 		return *wrapped.Transaction, nil
 	}
 	var direct IDNodeTransaction
 	if err := json.Unmarshal(answer, &direct); err != nil {
+		return IDNodeTransaction{}, &Error{Code: "BadResponse", Message: "the transaction could not be read"}
+	}
+	if direct.TransactionIdentifier.Hash == "" {
 		return IDNodeTransaction{}, &Error{Code: "BadResponse", Message: "the transaction could not be read"}
 	}
 	return direct, nil
@@ -513,7 +519,7 @@ func (activity IDActivity) describe(operation json.RawMessage, viewer string) (I
 			return activity, err
 		}
 		activity.Label = "swap"
-		if viewer != "" && viewer == op.Offer.Maker && viewer != activity.Sender {
+		if viewer != "" && strings.EqualFold(viewer, op.Offer.Maker) && !strings.EqualFold(viewer, activity.Sender) {
 			// The maker gave what the offer gives and got what it wants, from the taker (the sender).
 			activity.Label = "swap (offer taken)"
 			add(IDActivityLine{Role: "gave", Address: activity.Sender, Asset: op.Offer.Give.Asset, Amount: op.Offer.Give.Amount, Note: "offer " + op.Offer.ID})
@@ -593,6 +599,10 @@ func (c *IDChain) NodeActivity(ctx context.Context, transaction IDNodeTransactio
 	activity, err := summary.ActivityFor(viewer)
 	if err != nil {
 		return IDActivity{}, err
+	}
+	// The amounts of claimed and refunded locks are the node's word only.
+	if !transaction.amountsReadable() {
+		return IDActivity{}, &Error{Code: "BadResponse", Message: "the node's transaction view could not be read"}
 	}
 	return activity.WithNodeOperations(transaction.Operations), nil
 }

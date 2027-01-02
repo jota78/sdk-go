@@ -454,6 +454,12 @@ func (r *IDRelay) AccountLocks(ctx context.Context, t *Transport, address string
 	return locks, nil
 }
 
+// IDLockEvent is the transaction that opened or closed a lock, and the height of its block.
+type IDLockEvent struct {
+	TransactionIdentifier IDTransactionIdentifier `json:"transaction_identifier"`
+	Height                uint64                  `json:"height"`
+}
+
 // IDLock is a lock as the relay's lock read shows it: whichever kind, with its state ("open",
 // "claimed" or "refunded"), the unlock slot of a time lock, and the hash lock, expiry height and
 // revealed secret of a hash lock.
@@ -462,20 +468,26 @@ func (r *IDRelay) AccountLocks(ctx context.Context, t *Transport, address string
 // reached ExpiryHeight. The tip passing ExpiryHeight is not enough, and the node refuses an
 // earlier refund as htlc_not_expired (the finalized height trails the tip by minutes). ExpiryFinal
 // is nil for a time lock. CheckRefund and RefundOpen apply this rule.
+//
+// Closed is nil while the lock is open. SafeClaimUntilHeight is the recipient's safe deadline to
+// claim a hash lock, and nil for a time lock.
 type IDLock struct {
-	LockID       string     `json:"lock_id"`
-	Kind         string     `json:"kind"`
-	Currency     IDCurrency `json:"currency"`
-	Amount       string     `json:"amount"`
-	Sender       string     `json:"sender"`
-	Recipient    string     `json:"recipient"`
-	State        string     `json:"state"`
-	UnlockSlot   *uint64    `json:"unlock_slot"`
-	UnlockTime   *uint64    `json:"unlock_time"`
-	HashLock     string     `json:"hash_lock"`
-	ExpiryHeight *uint64    `json:"expiry_height"`
-	ExpiryFinal  *bool      `json:"expiry_final"`
-	Secret       string     `json:"secret"`
+	LockID               string       `json:"lock_id"`
+	Kind                 string       `json:"kind"`
+	Currency             IDCurrency   `json:"currency"`
+	Amount               string       `json:"amount"`
+	Sender               string       `json:"sender"`
+	Recipient            string       `json:"recipient"`
+	State                string       `json:"state"`
+	Created              *IDLockEvent `json:"created"`
+	Closed               *IDLockEvent `json:"closed"`
+	UnlockSlot           *uint64      `json:"unlock_slot"`
+	UnlockTime           *uint64      `json:"unlock_time"`
+	HashLock             string       `json:"hash_lock"`
+	ExpiryHeight         *uint64      `json:"expiry_height"`
+	ExpiryFinal          *bool        `json:"expiry_final"`
+	SafeClaimUntilHeight *uint64      `json:"safe_claim_until_height"`
+	Secret               string       `json:"secret"`
 }
 
 // RefundOpen reports whether the node takes a refund of the lock now: it is a hash lock, still

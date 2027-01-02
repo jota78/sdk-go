@@ -109,6 +109,68 @@ func TestRelayReadsAndSubmission(t *testing.T) {
 	}
 }
 
+// The lock read keeps the transactions that opened and closed a lock and the safe claim height of a
+// hash lock (api.md section 4.29). An open lock has a null closing event.
+func TestLockKeepsItsEventsAndSafeClaimHeight(t *testing.T) {
+	e := newTNEnv(t)
+	ctx := t.Context()
+	alice, bob := e.account("lock events alice"), e.account("lock events bob")
+	lockID, opening, closing := strings.Repeat("e5", 32), strings.Repeat("d4", 32), strings.Repeat("c3", 32)
+	event := func(hash string, height int) map[string]any {
+		return map[string]any{"transaction_identifier": map[string]any{"hash": hash}, "height": height}
+	}
+	hashLock := map[string]any{"hash_lock": strings.Repeat("92", 32), "expiry_height": 5000, "expiry_final": false, "safe_claim_until_height": 5000}
+	timeLock := map[string]any{"unlock_slot": 100, "unlock_time": 600}
+	noDeadline := map[string]any{"hash_lock": strings.Repeat("92", 32), "expiry_height": 5000, "expiry_final": false}
+	cases := []struct {
+		name   string
+		kind   string
+		state  string
+		closed any
+		secret any
+		fields map[string]any
+	}{
+		{"an open hash lock", LockKindHTLC, "open", nil, nil, hashLock},
+		{"a claimed hash lock", LockKindHTLC, "claimed", event(closing, 40), strings.Repeat("ab", 32), hashLock},
+		{"an open time lock", LockKindTimeLock, "open", nil, nil, timeLock},
+		{"a hash lock without the safe claim height", LockKindHTLC, "open", nil, nil, noDeadline},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			sent := map[string]any{
+				"lock_id": lockID, "kind": c.kind, "amount": "5000000", "sender": alice.Address, "recipient": bob.Address, "state": c.state,
+				"currency": map[string]any{"symbol": "GOLD", "decimals": 6, "metadata": map[string]any{"asset_id": strings.Repeat("a1", 32)}},
+				"created":  event(opening, 10), "closed": c.closed, "secret": c.secret,
+			}
+			for field, value := range c.fields {
+				sent[field] = value
+			}
+			e.relay.set("/lock", tnAnswer(map[string]any{"lock": sent}))
+			lock, err := e.idRelay.Lock(ctx, e.transport, lockID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if lock.Created == nil || lock.Created.TransactionIdentifier.Hash != opening || lock.Created.Height != 10 {
+				t.Errorf("created %+v", lock.Created)
+			}
+			if c.closed == nil {
+				if lock.Closed != nil {
+					t.Errorf("an open lock reads closed %+v", lock.Closed)
+				}
+			} else if lock.Closed == nil || lock.Closed.TransactionIdentifier.Hash != closing || lock.Closed.Height != 40 {
+				t.Errorf("closed %+v", lock.Closed)
+			}
+			if _, given := c.fields["safe_claim_until_height"]; !given {
+				if lock.SafeClaimUntilHeight != nil {
+					t.Errorf("an omitted safe claim height reads %d", *lock.SafeClaimUntilHeight)
+				}
+			} else if lock.SafeClaimUntilHeight == nil || *lock.SafeClaimUntilHeight != 5000 {
+				t.Errorf("safe claim height %v", lock.SafeClaimUntilHeight)
+			}
+		})
+	}
+}
+
 func TestAccountLocksNextPageWithTheDefaultLimit(t *testing.T) {
 	e := newTNEnv(t)
 	ctx := t.Context()

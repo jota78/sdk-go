@@ -18,6 +18,24 @@ func viewUnits(value any) (*big.Int, bool) {
 	return n, ok && n.BitLen() <= 128
 }
 
+// amountsReadable reports whether every amount the node lists for an account is a signed amount
+// of the chain: at most 128 bits, with a sign or without one.
+func (t IDNodeTransaction) amountsReadable() bool {
+	for _, operation := range t.Operations {
+		if operation.Amount == nil {
+			continue
+		}
+		value := operation.Amount.Value
+		if strings.HasPrefix(value, "-") || strings.HasPrefix(value, "+") {
+			value = value[1:]
+		}
+		if _, ok := viewUnits(value); !ok {
+			return false
+		}
+	}
+	return true
+}
+
 func historyHex(text string) bool {
 	return len(text) > 0 && len(text)%2 == 0 && strings.Trim(text, "0123456789abcdef") == ""
 }
@@ -39,6 +57,9 @@ func (t IDNodeTransaction) viewActivity(viewer string) (IDActivity, error) {
 		DecodeJSON(m.Body, &body) != nil || body == nil {
 		return IDActivity{}, bad
 	}
+	if _, ok := viewUnits(m.Fee); !ok || !t.amountsReadable() {
+		return IDActivity{}, bad
+	}
 	// The API names assets and keys explicitly. The signed decoder uses
 	// camelCase and groups a swap's two amounts under its offer.
 	switch a.Kind {
@@ -49,6 +70,13 @@ func (t IDNodeTransaction) viewActivity(viewer string) (IDActivity, error) {
 			return IDActivity{}, bad
 		}
 		body["asset"] = id
+	}
+	for _, field := range map[string][]string{
+		"burn": {"amount"}, "asset-exit": {"amount"}, "htlc-lock": {"amount"}, "swap": {"give_amount", "want_amount"},
+	}[a.Kind] {
+		if _, ok := viewUnits(body[field]); !ok {
+			return IDActivity{}, bad
+		}
 	}
 	switch a.Kind {
 	case "transfer", "time-lock-transfer", "asset-create":

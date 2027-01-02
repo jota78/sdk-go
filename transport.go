@@ -34,8 +34,8 @@ type HTTPDoer interface {
 // answer that came from another URL than the one asked is refused as a redirect. Headers are
 // sent with every request, except Accept-Encoding, which is always identity so that answers are
 // read as sent. MinInterval spaces the requests of one Transport: zero keeps the default of 610
-// milliseconds, which matches a node's allowance of 100 requests per minute, and a negative value
-// sends requests without pacing, for a node that allows more.
+// milliseconds, about 100 requests per minute (a node allows each client address 300 per minute
+// unless its operator changed that), and a negative value sends requests without pacing.
 type TransportOptions struct {
 	HTTP        HTTPDoer
 	Headers     http.Header
@@ -65,7 +65,7 @@ type transportLimits struct {
 	MaxRetryAfterMs  uint64 `json:"maxRetryAfterMs"`
 }
 
-// defaultInterval is the pacing that matches a node's allowance of 100 requests per minute.
+// defaultInterval is the default pacing, about 100 requests per minute. A node's own default is 300.
 const defaultInterval = 610 * time.Millisecond
 
 // Transport sends requests to the relays of a profile and keeps the bounds of the core's node API
@@ -80,8 +80,9 @@ type Transport struct {
 	limits  transportLimits
 	pause   func(context.Context, time.Duration) error
 	spacing time.Duration
-	mu      sync.Mutex
-	next    time.Time
+	// turn holds one token: who has it waits for next, the others queue for it.
+	turn chan struct{}
+	next time.Time
 }
 
 // NewTransport makes the transport of p's relays. A relay URL the core refuses is InvalidRequest;
@@ -108,6 +109,7 @@ func (s *SDK) NewTransport(ctx context.Context, p Profile, o TransportOptions) (
 	case o.MinInterval < 0:
 		t.spacing = 0
 	}
+	t.turn = make(chan struct{}, 1)
 	if err := s.call(ctx, "transportLimits", nil, &t.limits); err != nil {
 		return nil, err
 	}
@@ -140,36 +142,33 @@ func wait(ctx context.Context, d time.Duration) error {
 	}
 }
 
-// throttle waits for this request's turn. A request that is canceled while it waits gives its turn
-// back when no other request has queued behind it, so that it does not delay the next one.
+// throttle waits for this request's turn. Only a request that is sent takes a turn: one that is
+// canceled while it waits, alone or together with others, does not delay the next one.
 func (t *Transport) throttle(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	t.mu.Lock()
-	now := time.Now()
-	at := t.next
-	if at.Before(now) {
-		at = now
+	select {
+	case t.turn <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
 	}
-	end := at.Add(t.spacing)
-	t.next = end
-	t.mu.Unlock()
-	if err := wait(ctx, time.Until(at)); err != nil {
-		t.mu.Lock()
-		if t.next.Equal(end) {
-			t.next = at
-		}
-		t.mu.Unlock()
+	defer func() { <-t.turn }()
+	if err := wait(ctx, time.Until(t.next)); err != nil {
 		return err
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	t.next = time.Now().Add(t.spacing)
 	return nil
 }
 
 // Send sends request to the first relay, and to the following relays when one is unavailable for
 // it: it cannot be reached, answers with a redirect or a server error (HTTP 5xx), declares or
 // sends an answer longer than the core's limit, or stays rate limited. The outcome is the last
-// relay's: its error, or its server error's answer.
+// relay's: its error, or its server error's answer. Where that would be an error and one of the
+// relays stayed rate limited, a read's error is RateLimited, whichever relay came last.
 //
 // For /transaction/submit, Send moves to the next relay only when the current relay certainly
 // did not take the transaction:
@@ -199,7 +198,7 @@ func (t *Transport) Send(ctx context.Context, request NodeRequest) (NodeResponse
 
 // sendFrom is Send that also says which relay (as Relays writes it) the answer is from. When gate
 // is set, it is asked before a relay is used; a relay it refuses is unavailable for the request, as
-// one that cannot be reached, and the next is tried. The outcome is then the last relay's error.
+// one that cannot be reached, and the next is tried.
 func (t *Transport) sendFrom(ctx context.Context, request NodeRequest, gate func(context.Context, string) error) (NodeResponse, string, error) {
 	once := isSubmitRequest(request)
 	return t.tryRelays(ctx, gate, once, func(url string) (NodeResponse, bool, error) {
@@ -224,7 +223,7 @@ func isSubmitRequest(request NodeRequest) bool {
 // When once is true, a later relay is tried only when exchange reports that the
 // current relay certainly did not take the request (unsent is true).
 func (t *Transport) tryRelays(ctx context.Context, gate func(context.Context, string) error, once bool, exchange func(string) (NodeResponse, bool, error)) (NodeResponse, string, error) {
-	var last error
+	var last, limited error
 	var answer *NodeResponse
 	var answerFrom string
 	for _, relay := range t.relays {
@@ -232,6 +231,9 @@ func (t *Transport) tryRelays(ctx context.Context, gate func(context.Context, st
 			if err := gate(ctx, relay); err != nil {
 				if ctx.Err() != nil {
 					return NodeResponse{}, "", ctx.Err()
+				}
+				if errorCode(err) == "RateLimited" {
+					limited = err
 				}
 				last, answer = err, nil
 				continue
@@ -256,10 +258,18 @@ func (t *Transport) tryRelays(ctx context.Context, gate func(context.Context, st
 		if code := errorCode(err); err == nil || (code != "NodeUnavailable" && code != "RateLimited") {
 			return response, relay, err
 		}
+		if errorCode(err) == "RateLimited" {
+			limited = err
+		}
 		last, answer = err, nil
 	}
 	if answer != nil {
 		return *answer, answerFrom, last
+	}
+	// A rate limited relay can answer the same read after a pause: another relay's failure must not
+	// hide that from the caller.
+	if limited != nil && !once {
+		last = limited
 	}
 	return NodeResponse{}, "", last
 }

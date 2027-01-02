@@ -99,6 +99,12 @@ func TestHistoryRowsOfLockClaimsHaveAmounts(t *testing.T) {
 	}
 	rootClaim := e.mustDraft(e.chain.DraftHTLCClaim(ctx, bob.Address, 6, tnRoot, htlc.ID, secret, e.opts()))
 	defer rootClaim.Release(ctx)
+	// With the signed bytes too, the credit is the node's word only: one that cannot exist is refused.
+	for _, value := range []string{"340282366920938463463374607431768211456", "1.5", "++1", "abc", ""} {
+		if _, err := e.chain.NodeActivity(ctx, node(hclaim, bob, nodeOp("HTLC_CLAIM", bob.Address, value, asset, htlc.ID)), e.idRelay.Configuration, ""); errorCode(err) != "BadResponse" {
+			t.Errorf("the credit %q gave %v, want BadResponse", value, err)
+		}
+	}
 	row, err = e.chain.NodeActivity(ctx, node(rootClaim, bob, nodeOp("HTLC_CLAIM", bob.Address, "5", "", htlc.ID)), e.idRelay.Configuration, "")
 	if err != nil || !hasLine(row, "lock", bob.Address, tnRoot, "5") {
 		t.Fatalf("a ROOT credit: %+v %v", row, err)
@@ -158,8 +164,23 @@ func TestSwapRowReadsFromBothSides(t *testing.T) {
 		!hasLine(row, "gave", taker.Address, asset, "500") || !hasLine(row, "got", taker.Address, tnRoot, "9000") {
 		t.Fatalf("the maker's row: %+v %v", row, err)
 	}
+	// An address in upper case, as a QR code holds it, is the same account.
+	for _, viewer := range []string{maker.Address, taker.Address} {
+		lower, lowerErr := read.ActivityFor(viewer)
+		upper, upperErr := read.ActivityFor(strings.ToUpper(viewer))
+		if lowerErr != nil || upperErr != nil || !reflect.DeepEqual(lower, upper) {
+			t.Errorf("the row of %s in upper case: %+v %v, want %+v %v", viewer, upper, upperErr, lower, lowerErr)
+		}
+	}
 	if plain, _ := read.Activity(); !hasLine(plain, "received", maker.Address, asset, "500") {
 		t.Fatalf("Activity is the sender's row: %+v", plain)
+	}
+	// Without a viewer the row is the sender's, also when the offer names no maker.
+	unnamed := read
+	unnamed.Operation = json.RawMessage(strings.Replace(string(read.Operation), maker.Address, "", 1))
+	if row, err := unnamed.ActivityFor(""); err != nil || row.Label != "swap" ||
+		!hasLine(row, "received", "", asset, "500") || !hasLine(row, "paid", "", tnRoot, "9000") {
+		t.Fatalf("no viewer and no maker: %+v %v", row, err)
 	}
 }
 
@@ -240,6 +261,77 @@ func TestHistoryRejectsMalformedViewFields(t *testing.T) {
 		change(&bad)
 		if _, err := chain.NodeActivity(t.Context(), bad, nil, ""); errorCode(err) != "BadResponse" {
 			t.Fatalf("malformed history: %v", err)
+		}
+	}
+}
+
+// Every amount of a view is bounded, not only those of a list of recipients: the text is a node's.
+func TestViewAmountsThatCannotExistAreRefused(t *testing.T) {
+	ctx := t.Context()
+	chain := idChain(t, testSDK(t), "iceroot-devnet", idGenesis)
+	sealed := historyTransaction(t, "sealed")
+	account, id := sealed.Metadata.Sender, strings.Repeat("a1", 32)
+	read := func(kind string, body map[string]any, edit func(row *IDNodeTransaction)) error {
+		t.Helper()
+		row := sealed
+		row.Metadata.TypeName = kind
+		raw, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		row.Metadata.Body = raw
+		if edit != nil {
+			edit(&row)
+		}
+		_, err = chain.NodeActivity(ctx, row, nil, "")
+		return err
+	}
+	swap := func(give, want any) map[string]any {
+		return map[string]any{"offer_id": id, "maker": account, "give_asset": id, "give_amount": give, "want_asset": rootAsset, "want_amount": want, "expiry_height": 9}
+	}
+	places := map[string]func(amount any) error{
+		"burn": func(amount any) error { return read("BURN", map[string]any{"asset_id": id, "amount": amount}, nil) },
+		"exit": func(amount any) error {
+			return read("ASSET_EXIT", map[string]any{"asset_id": id, "amount": amount}, nil)
+		},
+		"hash lock": func(amount any) error {
+			return read("HTLC_LOCK", map[string]any{"asset_id": id, "recipient": account, "amount": amount, "hash_lock": id, "expiry_height": 9}, nil)
+		},
+		"swap, given":  func(amount any) error { return read("SWAP", swap(amount, "1"), nil) },
+		"swap, wanted": func(amount any) error { return read("SWAP", swap("1", amount), nil) },
+		"fee": func(amount any) error {
+			text, _ := amount.(string)
+			return read("BURN", map[string]any{"asset_id": id, "amount": "1"}, func(row *IDNodeTransaction) { row.Metadata.Fee = text })
+		},
+		"credit of a lock": func(amount any) error {
+			text, _ := amount.(string)
+			return read("HTLC_CLAIM", map[string]any{"asset_id": id, "lock_id": id}, func(row *IDNodeTransaction) {
+				row.Operations = []IDNodeOperation{nodeOp("HTLC_CLAIM", account, text, id, id)}
+			})
+		},
+	}
+	largest := "340282366920938463463374607431768211455"
+	for place, take := range places {
+		for _, amount := range []any{"0", "1", largest} {
+			if err := take(amount); err != nil {
+				t.Errorf("%s: %v was refused: %v", place, amount, err)
+			}
+		}
+		for _, amount := range []any{"340282366920938463463374607431768211456", strings.Repeat("9", 60), "01", "1.5", "1e3", "abc", "--1", "", nil} {
+			if err := take(amount); errorCode(err) != "BadResponse" {
+				t.Errorf("%s: %v gave %v, want BadResponse", place, amount, err)
+			}
+		}
+	}
+	// A debit has a sign in the list of operations and nowhere else.
+	for _, value := range []string{"-1", "-" + largest, "+1"} {
+		if err := places["credit of a lock"](value); err != nil {
+			t.Errorf("the operation %s was refused: %v", value, err)
+		}
+	}
+	for _, place := range []string{"burn", "exit", "hash lock", "swap, given", "swap, wanted", "fee"} {
+		if err := places[place]("-1"); errorCode(err) != "BadResponse" {
+			t.Errorf("%s: -1 gave %v, want BadResponse", place, err)
 		}
 	}
 }

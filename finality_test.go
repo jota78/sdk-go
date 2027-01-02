@@ -498,6 +498,49 @@ func TestWaitFinalPausesOnlyOnceEveryRelayIsRateLimited(t *testing.T) {
 	}
 }
 
+// A relay that is unavailable after a rate limited one does not hide the rate limit: the wait pauses
+// in every order of the relays, whichever of its requests was limited.
+func TestWaitFinalPausesWhenAnUnavailableRelayFollowsARateLimitedOne(t *testing.T) {
+	s := testSDK(t)
+	limited := finRoute{file: "<html></html>", status: http.StatusTooManyRequests, retryAfter: "3600"}
+	moved := finRoute{file: "<html></html>", status: http.StatusFound} // a redirect is never followed
+	configuration := finRoute{file: "network-configuration.answer.json"}
+	final := finRoute{file: "block-transaction.enforced.answer.json"}
+	relayOf := func(configurations, views []finRoute) *finRelay {
+		return newFinRelay(t, map[string][]finRoute{"/api/network/configuration": configurations, "/api/block/transaction": views})
+	}
+	for _, test := range []struct {
+		name          string
+		first, second *finRelay
+	}{
+		{"the transaction", relayOf([]finRoute{configuration}, []finRoute{limited, final}), relayOf([]finRoute{configuration}, []finRoute{moved})},
+		{"the transaction, the other way round", relayOf([]finRoute{configuration}, []finRoute{moved}), relayOf([]finRoute{configuration}, []finRoute{limited, final})},
+		{"the configuration", relayOf([]finRoute{limited, configuration}, []finRoute{final}), relayOf([]finRoute{moved}, nil)},
+		{"the check of the chain", relayOf([]finRoute{limited, limited, configuration}, []finRoute{final}), relayOf([]finRoute{configuration}, []finRoute{moved})},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			profile := NewIDDevnet(IDDevnetOptions{Relays: []string{test.first.URL + "/api", test.second.URL + "/api"}, ChainID: "27668", GenesisHash: finGenesis})
+			chain, err := s.LoadIDChain(context.Background(), profile, idNetwork(t, "iceroot-devnet", finGenesis))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = chain.Release(context.Background()) })
+			transport, err := s.NewTransport(context.Background(), profile, TransportOptions{MinInterval: -1})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var sleeps finSleeps
+			result, err := chain.WaitFinal(context.Background(), transport, finGenTx, FinalityWaitOptions{Block: &finGenesisBlock, Sleep: sleeps.sleep})
+			if err != nil || !result.Final {
+				t.Fatalf("result %+v, error %v", result, err)
+			}
+			if !slices.Equal(sleeps.asked, []time.Duration{time.Minute}) {
+				t.Fatalf("slept %v", sleeps.asked)
+			}
+		})
+	}
+}
+
 // A pause for a rate limit ends with the context, as every other pause.
 func TestWaitFinalEndsWithTheContextWhileARateLimitIsWaitedOut(t *testing.T) {
 	s := testSDK(t)
