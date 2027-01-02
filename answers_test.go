@@ -250,6 +250,82 @@ func TestNetworkStatusSyncStagesAndWaitFinal(t *testing.T) {
 	}
 }
 
+// The optional metadata of /network/status (api.md section 4.2, indexer.md for indexed_lag) stays in
+// the typed answer, and what the node leaves out stays nil and unwritten.
+func TestNetworkStatusKeepsOptionalMetadata(t *testing.T) {
+	e := newTNEnv(t)
+	ctx := t.Context()
+	activation := map[string]any{
+		"height": 250000, "protocol_version": 2, "seats": 30, "of": 53, "quorum": 36, "upgrade_required": false,
+	}
+	cases := []struct {
+		name   string
+		extra  map[string]any
+		wanted func(IDNetworkStatusMetadata) bool
+	}{
+		{"a relay that is told of an unknown activation", map[string]any{"release": "v0.2.3-testnet.1", "unknown_activation": activation},
+			func(m IDNetworkStatusMetadata) bool {
+				return m.Release != nil && *m.Release == "v0.2.3-testnet.1" && m.IndexedLag == nil && m.UnknownActivation != nil &&
+					*m.UnknownActivation == IDUnknownActivation{Height: 250000, ProtocolVersion: 2, Seats: 30, Of: 53, Quorum: 36}
+			}},
+		{"an indexer that is behind", map[string]any{"release": "v0.2.3-testnet.1", "indexed_lag": 12},
+			func(m IDNetworkStatusMetadata) bool {
+				return m.Release != nil && m.IndexedLag != nil && *m.IndexedLag == 12 && m.UnknownActivation == nil
+			}},
+		{"an indexer at the tip", map[string]any{"indexed_lag": 0},
+			func(m IDNetworkStatusMetadata) bool {
+				return m.Release == nil && m.IndexedLag != nil && *m.IndexedLag == 0 && m.UnknownActivation == nil
+			}},
+		{"nothing optional", nil,
+			func(m IDNetworkStatusMetadata) bool {
+				return m.Release == nil && m.IndexedLag == nil && m.UnknownActivation == nil
+			}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			var answer map[string]any
+			if err := json.Unmarshal(tnFile(t, "network-status.enforced.answer.json"), &answer); err != nil {
+				t.Fatal(err)
+			}
+			answer["genesis_block_identifier"].(map[string]any)["hash"] = tnGenesis
+			metadata := answer["metadata"].(map[string]any)
+			metadata["chain_id"] = 17668
+			for _, field := range []string{"release", "indexed_lag", "unknown_activation"} {
+				delete(metadata, field)
+				if value, ok := c.extra[field]; ok {
+					metadata[field] = value
+				}
+			}
+			e.relay.set("/network/status", answer)
+			raw, err := e.idRelay.Read(ctx, e.transport, "networkStatus", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var status IDNetworkStatus
+			if err = json.Unmarshal(raw, &status); err != nil {
+				t.Fatal(err)
+			}
+			if !c.wanted(status.Metadata) {
+				t.Fatalf("metadata %+v from %s", status.Metadata, raw)
+			}
+			wire, err := json.Marshal(status.Metadata)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var written map[string]any
+			if err = json.Unmarshal(wire, &written); err != nil {
+				t.Fatal(err)
+			}
+			for _, field := range []string{"release", "indexed_lag", "unknown_activation"} {
+				_, sent := c.extra[field]
+				if _, kept := written[field]; kept != sent {
+					t.Errorf("%s: sent %t, written %t", field, sent, kept)
+				}
+			}
+		})
+	}
+}
+
 func TestLockNotFoundNodeError(t *testing.T) {
 	s := testSDK(t)
 	ctx := t.Context()

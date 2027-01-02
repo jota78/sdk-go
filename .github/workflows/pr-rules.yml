@@ -1,0 +1,77 @@
+name: Pull request rules
+
+# Reads only the event data. No checkout, no token, no secret, no outside action.
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize, ready_for_review]
+
+permissions: {}
+
+env:
+  # "false": a hint. The remarks are warnings and the check stays green.
+  # "true": the remarks are errors and the check fails.
+  STRICT: "false"
+
+concurrency:
+  group: pr-rules-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  pr-rules:
+    # Pull requests that were already open when this check was turned on are left out.
+    if: github.event.pull_request.number > 77
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Check title, base branch and issue
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        run: |
+          python3 -I - <<'PY'
+          import json, os, re, sys
+
+          env = os.environ
+          title = env["PR_TITLE"]
+          # From the event file: a long text does not fit into an environment variable.
+          with open(env["GITHUB_EVENT_PATH"], encoding="utf-8") as event:
+              text = json.load(event)["pull_request"]["body"] or ""
+          body = re.sub(r"<!--.*?-->", "", text, flags=re.S)
+          errors = []
+
+          # The programs bot opens its own record pull request from this branch.
+          if (env["GITHUB_REPOSITORY"] == "iceroot-network/programs"
+                  and env.get("HEAD_REPO") == env["GITHUB_REPOSITORY"]
+                  and env["HEAD_REF"] == "bounty-record-updates"):
+              sys.exit(0)
+
+          promotion = (env["BASE_REF"] == "prod" and env["HEAD_REF"] == "dev"
+                       and env.get("HEAD_REPO") == env["GITHUB_REPOSITORY"])
+          if env["BASE_REF"] != "dev" and not promotion:
+              errors.append("The base branch must be dev. Click Edit next to the title to change it.")
+
+          m = re.match(r"(feat|fix|docs|refactor|test|perf|build|ci|style|chore|revert)"
+                       r"(\([A-Za-z0-9._/, -]+\))?(!)?: \S", title)
+          if not m:
+              errors.append("The title must be type(scope): short summary, for example "
+                            "'fix(wallet): show the correct fee' (for a revert: 'revert: ...').")
+          elif not promotion:
+              kind, breaking = m.group(1), bool(m.group(3))
+              linked = re.search(
+                  r"(?i)\b(close[sd]?|fix(es|ed)?|resolve[sd]?|refs?)\b:?\s+"
+                  r"(#\d+|iceroot-network/[\w.-]+#\d+|"
+                  r"https://github\.com/iceroot-network/[\w.-]+/issues/\d+)", body)
+              reason = re.search(r"(?im)^[ \t]*No issue:[ \t]*\S", body)
+              free = kind in ("docs", "test")
+              excused = kind not in ("feat", "style") and reason
+              if not linked and (breaking or not (free or excused)):
+                  errors.append("Write 'Closes #123' or 'Refs #123'. If no issue is needed, add a line "
+                                "'No issue: reason' (not for feat, style or '!').")
+
+          strict = env.get("STRICT") == "true"
+          for e in errors:
+              print(("::error::" if strict else "::warning::") + e)
+          sys.exit(1 if errors and strict else 0)
+          PY

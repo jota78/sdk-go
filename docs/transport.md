@@ -37,7 +37,8 @@ through `Transport.Send`) follow the stricter rule below.
 `/network/configuration`, once: a relay that serves another chain, even one of the same network name,
 is skipped and its answers are never used. When no other relay
 answers, the error is the last relay's, and a server error is returned as the answer, for the
-caller to read:
+caller to read. A read's error is `RateLimited` when any of the relays stayed rate limited, because
+that relay can answer after a pause:
 
 - Answers are read as the relay sends them and never decompressed: every request names
   `Accept-Encoding: identity`, which also stops Go's transport, or an application's, from
@@ -86,6 +87,10 @@ answers HTTP 502, 503 or 504 with a page of its own. A rate limit that outlasts 
 backoff does not end the wait either: once no relay answers, it pauses for as long as the relay
 asked, a minute at most, and sends the same request again. The flag is the relay's word, not a
 proof.
+
+With 53 validators and blocks of 8 seconds, a block is final 71 to about 108 blocks after it, 9.5 to
+14.4 minutes, and later when validators miss their slots. Give the context of the wait a deadline
+beyond that.
 
 The Go package types no more of the finality routes than this wait needs. The figures of
 `/finality/status`, `/finality/stall`, `/finality/validator`, `/finality/election` and
@@ -200,6 +205,8 @@ when the original witness is gone. A sealed transaction has no signed bytes
 even with `includeRaw`. Its `Size` is nil if the original length is unknown.
 `Unsigned`, `WitnessDigest` and an optional `CarriedKey` describe the history
 record. Never submit or verify `Unsigned` as a signed transaction.
+
+`DecodeNodeTransaction`, `NodeActivity` and `VerifyNodeTransaction` return `BadResponse` when the ID of the signed bytes differs from the node's transaction hash.
 
 `DecodeNodeTransaction` and `VerifyNodeTransaction` return `SealedTransaction`
 for a sealed row. `NodeActivity` can still display its body, including the

@@ -222,10 +222,10 @@ func (c *IDChain) VerifyTransaction(ctx context.Context, signed []byte, configur
 	return c.sdk.call(ctx, "idTransactionVerify", args, nil)
 }
 
-// VerifyNodeTransaction checks the signed bytes of a node answer with VerifyTransaction.
+// VerifyNodeTransaction checks the transaction ID before verifying the signed bytes with VerifyTransaction.
 // A sealed transaction has no witness to check and returns SealedTransaction.
 func (c *IDChain) VerifyNodeTransaction(ctx context.Context, transaction IDNodeTransaction, configuration json.RawMessage, signers ...IDSigner) error {
-	raw, err := transaction.signedBytes()
+	_, raw, err := c.decodeNodeTransaction(ctx, transaction, configuration)
 	if err != nil {
 		return err
 	}

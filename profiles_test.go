@@ -17,7 +17,6 @@ func TestNetworkPresets(t *testing.T) {
 		t.Fatalf("devnet = %+v", devnet)
 	}
 	for _, want := range []struct{ id, base, chain, prefix string }{
-		{"testnet", "https://api-testnet.iceroot.com", "17668", "tice"},
 		{"mainnet", "https://api-mainnet.iceroot.com", "7668", "ice"},
 	} {
 		t.Run(want.id, func(t *testing.T) {
@@ -30,6 +29,15 @@ func TestNetworkPresets(t *testing.T) {
 				t.Fatalf("Profile = %v", err)
 			}
 		})
+	}
+	testnet, err := presets["testnet"].Profile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if testnet.Chain != (ChainIdentity{ChainID: "17668", Hrp: "tice", GenesisHash: "355df584875be7a1f2d5c581afc3e6cb161e70fc9ea114922336139c16a9f454"}) ||
+		len(testnet.API.Relays) != 1 || testnet.API.Relays[0] != "https://api-testnet.iceroot.com/api" ||
+		testnet.API.Indexer != "https://api-testnet.iceroot.com/indexer/api" {
+		t.Fatalf("testnet = %+v", testnet)
 	}
 	ctx := context.Background()
 	s, err := New(ctx)

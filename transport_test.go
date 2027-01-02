@@ -458,6 +458,54 @@ func TestACanceledRequestGivesBackItsSlot(t *testing.T) {
 	}
 }
 
+// Requests that are canceled while they queue for their turn delay the next one by nothing, however many they are
+// and in whatever order they end.
+func TestCanceledRequestsInAQueueGiveBackTheirSlots(t *testing.T) {
+	s := testSDK(t)
+	const spacing = 400 * time.Millisecond
+	const queued = 20
+	for _, order := range []struct {
+		name    string
+		timeout func(int) time.Duration
+	}{
+		{"together", func(int) time.Duration { return 60 * time.Millisecond }},
+		{"first to last", func(i int) time.Duration { return time.Duration(40+2*i) * time.Millisecond }},
+		{"last to first", func(i int) time.Duration { return time.Duration(40+2*(queued-i)) * time.Millisecond }},
+	} {
+		t.Run(order.name, func(t *testing.T) {
+			relay := newTestRelay(t, nil)
+			transport, err := s.NewTransport(context.Background(), IDDevnet(relay.URL+"/api"), TransportOptions{MinInterval: spacing})
+			if err != nil {
+				t.Fatal(err)
+			}
+			started := time.Now()
+			if _, err = transport.Send(context.Background(), ping); err != nil {
+				t.Fatal(err)
+			}
+			ended := make(chan error, queued)
+			for i := range queued {
+				waiting, cancel := context.WithTimeout(context.Background(), order.timeout(i))
+				defer cancel()
+				go func() {
+					_, err := transport.Send(waiting, ping)
+					ended <- err
+				}()
+			}
+			for range queued {
+				if err := <-ended; !errors.Is(err, context.DeadlineExceeded) {
+					t.Fatalf("a queued request: %v", err)
+				}
+			}
+			if _, err = transport.Send(context.Background(), ping); err != nil {
+				t.Fatal(err)
+			}
+			if elapsed := time.Since(started); elapsed < spacing-50*time.Millisecond || elapsed > spacing+250*time.Millisecond {
+				t.Fatalf("the request after %d canceled ones was sent after %s, want about %s", queued, elapsed, spacing)
+			}
+		})
+	}
+}
+
 func TestDecodeJSONTakesOneDocument(t *testing.T) {
 	var out struct {
 		Height json.Number `json:"height"`

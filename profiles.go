@@ -31,7 +31,7 @@ func NetworkPresets() map[string]NetworkPreset {
 		"testnet": {
 			ID: "testnet", BaseURL: "https://api-testnet.iceroot.com",
 			Relay: PresetEndpoint{Path: "/api"}, Indexer: PresetEndpoint{Path: "/indexer/api"},
-			Chain: ChainIdentity{ChainID: "17668", Hrp: "tice"},
+			Chain: ChainIdentity{ChainID: "17668", Hrp: "tice", GenesisHash: "355df584875be7a1f2d5c581afc3e6cb161e70fc9ea114922336139c16a9f454"}, Live: true,
 		},
 		"mainnet": {
 			ID: "mainnet", BaseURL: "https://api-mainnet.iceroot.com",
