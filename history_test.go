@@ -54,6 +54,39 @@ func TestHistoryRowFromTheNodesAnswer(t *testing.T) {
 	}
 }
 
+func TestNodeTransactionHashMatchesSignedBytes(t *testing.T) {
+	ctx := t.Context()
+	s := testSDK(t)
+	chain := testChain(t, s)
+	account := idAccount(t, s, chain, "history")
+	signer := IDSigner{Account: account}
+	draft, err := chain.DraftTransfer(ctx, account.Address, 1, []IDRecipient{{Address: account.Address, Amount: "1"}}, IDDraftOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer draft.Release(ctx)
+	signed := mustSign(t, draft, []IDSigner{signer})
+	var node IDNodeTransaction
+	node.Metadata.Kind, node.Metadata.Raw = "transaction", hex.EncodeToString(signed.Bytes)
+	node.TransactionIdentifier.Hash = signed.ID
+	if err := chain.VerifyNodeTransaction(ctx, node, nil, signer); err != nil {
+		t.Fatal(err)
+	}
+	node.TransactionIdentifier.Hash = idOtherGenesis
+	for _, status := range []string{"", "full"} {
+		node.Metadata.WitnessStatus = status
+		if _, err := chain.DecodeNodeTransaction(ctx, node, nil); errorCode(err) != "BadResponse" {
+			t.Errorf("decode with status %q: %v", status, err)
+		}
+		if _, err := chain.NodeActivity(ctx, node, nil, ""); errorCode(err) != "BadResponse" {
+			t.Errorf("activity with status %q: %v", status, err)
+		}
+		if err := chain.VerifyNodeTransaction(ctx, node, nil, signer); errorCode(err) != "BadResponse" {
+			t.Errorf("verify with status %q: %v", status, err)
+		}
+	}
+}
+
 func historyFixture(t testing.TB, name string) []byte {
 	t.Helper()
 	return finFixture(t, "sealed-v1/"+name+".json")

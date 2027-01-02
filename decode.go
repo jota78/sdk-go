@@ -108,10 +108,16 @@ func ParseNodeTransaction(answer json.RawMessage) (IDNodeTransaction, error) {
 		return IDNodeTransaction{}, &Error{Code: "BadResponse", Message: "the transaction could not be read"}
 	}
 	if wrapped.Transaction != nil {
+		if wrapped.Transaction.TransactionIdentifier.Hash == "" {
+			return IDNodeTransaction{}, &Error{Code: "BadResponse", Message: "the transaction could not be read"}
+		}
 		return *wrapped.Transaction, nil
 	}
 	var direct IDNodeTransaction
 	if err := json.Unmarshal(answer, &direct); err != nil {
+		return IDNodeTransaction{}, &Error{Code: "BadResponse", Message: "the transaction could not be read"}
+	}
+	if direct.TransactionIdentifier.Hash == "" {
 		return IDNodeTransaction{}, &Error{Code: "BadResponse", Message: "the transaction could not be read"}
 	}
 	return direct, nil
@@ -147,14 +153,26 @@ func (t IDNodeTransaction) signedBytes() ([]byte, error) {
 	return raw, nil
 }
 
-// DecodeNodeTransaction decodes signed bytes requested with includeRaw.
+// DecodeNodeTransaction decodes signed bytes requested with includeRaw and checks their ID.
 // For a sealed row it returns SealedTransaction. Use NodeActivity to read the row.
 func (c *IDChain) DecodeNodeTransaction(ctx context.Context, transaction IDNodeTransaction, configuration json.RawMessage) (IDTransactionSummary, error) {
+	summary, _, err := c.decodeNodeTransaction(ctx, transaction, configuration)
+	return summary, err
+}
+
+func (c *IDChain) decodeNodeTransaction(ctx context.Context, transaction IDNodeTransaction, configuration json.RawMessage) (IDTransactionSummary, []byte, error) {
 	raw, err := transaction.signedBytes()
 	if err != nil {
-		return IDTransactionSummary{}, err
+		return IDTransactionSummary{}, nil, err
 	}
-	return c.DecodeTransaction(ctx, raw, configuration)
+	summary, err := c.DecodeTransaction(ctx, raw, configuration)
+	if err != nil {
+		return IDTransactionSummary{}, nil, err
+	}
+	if summary.ID != transaction.TransactionIdentifier.Hash {
+		return IDTransactionSummary{}, nil, &Error{Code: "BadResponse", Message: "the transaction hash does not match the signed bytes"}
+	}
+	return summary, raw, nil
 }
 
 // IDActivityLine is one fact of a transaction: who or what it concerns and how much of which asset.
@@ -501,7 +519,7 @@ func (activity IDActivity) describe(operation json.RawMessage, viewer string) (I
 			return activity, err
 		}
 		activity.Label = "swap"
-		if viewer != "" && viewer == op.Offer.Maker && viewer != activity.Sender {
+		if viewer != "" && strings.EqualFold(viewer, op.Offer.Maker) && !strings.EqualFold(viewer, activity.Sender) {
 			// The maker gave what the offer gives and got what it wants, from the taker (the sender).
 			activity.Label = "swap (offer taken)"
 			add(IDActivityLine{Role: "gave", Address: activity.Sender, Asset: op.Offer.Give.Asset, Amount: op.Offer.Give.Amount, Note: "offer " + op.Offer.ID})
@@ -581,6 +599,10 @@ func (c *IDChain) NodeActivity(ctx context.Context, transaction IDNodeTransactio
 	activity, err := summary.ActivityFor(viewer)
 	if err != nil {
 		return IDActivity{}, err
+	}
+	// The amounts of claimed and refunded locks are the node's word only.
+	if !transaction.amountsReadable() {
+		return IDActivity{}, &Error{Code: "BadResponse", Message: "the node's transaction view could not be read"}
 	}
 	return activity.WithNodeOperations(transaction.Operations), nil
 }

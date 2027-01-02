@@ -91,6 +91,19 @@ type VoteSelectRequest struct {
 type VoteReason struct {
 	Kind string `json:"kind"`
 	Text string `json:"text"`
+	// Fields holds the other values of this kind by their JSON names, such as "rank" or "weight".
+	// They are read and written beside Kind and Text.
+	Fields map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads a reason with the values of its kind.
+func (r *VoteReason) UnmarshalJSON(data []byte) error {
+	return readVoteLine(data, &r.Kind, &r.Text, &r.Fields)
+}
+
+// MarshalJSON writes a reason with the values of its kind.
+func (r VoteReason) MarshalJSON() ([]byte, error) {
+	return writeVoteLine(r.Kind, r.Text, r.Fields)
 }
 
 // VoteShortfall is one shortfall returned by SDK.Vote("evaluate", ...) or SDK.Vote("check", ...).
@@ -99,6 +112,51 @@ type VoteReason struct {
 type VoteShortfall struct {
 	Kind string `json:"kind"`
 	Text string `json:"text"`
+	// Fields holds the other values of this kind by their JSON names, such as "days" or "minimum".
+	// They are read and written beside Kind and Text.
+	Fields map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads a shortfall with the values of its kind.
+func (v *VoteShortfall) UnmarshalJSON(data []byte) error {
+	return readVoteLine(data, &v.Kind, &v.Text, &v.Fields)
+}
+
+// MarshalJSON writes a shortfall with the values of its kind.
+func (v VoteShortfall) MarshalJSON() ([]byte, error) {
+	return writeVoteLine(v.Kind, v.Text, v.Fields)
+}
+
+// readVoteLine reads one reason or shortfall: its kind, its text, and every other member as it is.
+func readVoteLine(data []byte, kind, text *string, fields *map[string]json.RawMessage) error {
+	var line struct {
+		Kind string `json:"kind"`
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal(data, &line); err != nil {
+		return err
+	}
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(data, &members); err != nil {
+		return err
+	}
+	delete(members, "kind")
+	delete(members, "text")
+	if len(members) == 0 {
+		members = nil
+	}
+	*kind, *text, *fields = line.Kind, line.Text, members
+	return nil
+}
+
+// writeVoteLine is the reverse of readVoteLine.
+func writeVoteLine(kind, text string, fields map[string]json.RawMessage) ([]byte, error) {
+	line := make(map[string]any, len(fields)+2)
+	for name, value := range fields {
+		line[name] = value
+	}
+	line["kind"], line["text"] = kind, text
+	return json.Marshal(line)
 }
 
 // VotePick is one picked validator in a VoteSelection.

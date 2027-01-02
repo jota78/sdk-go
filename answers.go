@@ -61,15 +61,33 @@ type IDPeer struct {
 	Metadata map[string]any `json:"metadata,omitempty"`
 }
 
+// IDUnknownActivation is an activation that seated validators announce and the relay's software
+// does not know. Seats of the network's Of seats announce it or run its version already. With
+// UpgradeRequired the relay applies no block from Height on until it runs a release that knows the
+// activation. Below Quorum nothing else in the answer changes: look for a release.
+type IDUnknownActivation struct {
+	Height          uint64 `json:"height"`
+	ProtocolVersion uint32 `json:"protocol_version"`
+	Seats           uint32 `json:"seats"`
+	Of              uint32 `json:"of"`
+	Quorum          uint32 `json:"quorum"`
+	UpgradeRequired bool   `json:"upgrade_required"`
+}
+
 // IDNetworkStatusMetadata is the metadata of a /network/status answer. FinalizedHeight is nil on
 // networks that do not enforce finality.
+// Release is nil for a build without an exact stamp, IndexedLag for a relay (only an indexer
+// answers it), and UnknownActivation while the relay knows every announced activation.
 type IDNetworkStatusMetadata struct {
-	ChainID         uint64  `json:"chain_id"`
-	ProtocolVersion uint32  `json:"protocol_version"`
-	SoftwareVersion string  `json:"software_version"`
-	Round           uint64  `json:"round"`
-	Seats           uint32  `json:"seats"`
-	FinalizedHeight *uint64 `json:"finalized_height,omitempty"`
+	ChainID           uint64               `json:"chain_id"`
+	ProtocolVersion   uint32               `json:"protocol_version"`
+	SoftwareVersion   string               `json:"software_version"`
+	Release           *string              `json:"release,omitempty"`
+	Round             uint64               `json:"round"`
+	Seats             uint32               `json:"seats"`
+	FinalizedHeight   *uint64              `json:"finalized_height,omitempty"`
+	IndexedLag        *uint64              `json:"indexed_lag,omitempty"`
+	UnknownActivation *IDUnknownActivation `json:"unknown_activation,omitempty"`
 }
 
 // IDNetworkStatus is a /network/status answer.

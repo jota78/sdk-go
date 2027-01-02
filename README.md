@@ -92,7 +92,7 @@ func main() {
 ### Profiles & Chains
 
 - `NetworkPresets()["devnet"].Profile()`: DNS profile for chain `27668` (`tice` prefix), targeting `https://api-devnet.iceroot.com/api` and indexer `https://api-devnet.iceroot.com/indexer/api`.
-- For the [public testnet](https://scan.iceroot.com/?net=testnet) (`chain_id: 17668`, `tice`, `genesis_hash: 355df584875be7a1f2d5c581afc3e6cb161e70fc9ea114922336139c16a9f454`), use `NewIDDevnet` with relay `https://api-testnet.iceroot.com/api` and indexer `https://api-testnet.iceroot.com/indexer/api`. The built-in mainnet preset (`7668`, `ice`) returns `InvalidProfile` until launch.
+- For the [public testnet](https://scan.iceroot.com/?net=testnet) (`chain_id: 17668`, `tice`, `genesis_hash: 355df584875be7a1f2d5c581afc3e6cb161e70fc9ea114922336139c16a9f454`), use `NetworkPresets()["testnet"].Profile()`, which pins that identity and targets relay `https://api-testnet.iceroot.com/api` and indexer `https://api-testnet.iceroot.com/indexer/api`. The built-in mainnet preset (`7668`, `ice`) returns `InvalidProfile` until launch.
 - `IDDevnet`, `NewIDDevnet`: local or private devnet profile with relays, optional indexer, and pinned chain ID and genesis hash.
 - `SDK.LoadIDChain`: strictly parses `network.json` and validates against the profile (`ChainMismatch` or `InvalidNetwork` on error). Release `IDChain` when finished. Use `Capabilities` to check supported network features.
 

@@ -2,10 +2,13 @@
 
 ## Unreleased
 
-- `Transport` applies its rules to `TransportOptions.Headers` in any spelling of the name. A map literal with the key `accept-encoding` was sent beside the transport's own `Accept-Encoding: identity`, and a server that compressed for it made every answer unreadable.
+- The embedded module is built from sdk-rust `e713f70c`. It compares the members of a witness with the signers that were given, holds every configuration to the address prefix and the token of its network, and no longer repeats the text of an answer in an error.
 - `IDRelay.Submit`, `IDRelay.Read`/`IDRelay.Raw` with `"submit"`, and `Transport.Send` for `/transaction/submit` also move to the next relay when the current relay fails before a connection is obtained (including untrusted TLS certificates, non-TLS responses on HTTPS, unfinished TLS handshakes, and client dial timeouts on dropped packets) or answers `node_syncing` (code `4000`, HTTP `503`) or `not_supported` (code `5003`, HTTP `501`), returning the last relay's answer when no relay takes the transactions. Requests repeated internally by `net/http` after a written attempt (such as with `Idempotency-Key`) no longer fail over to another relay.
+- A `Transport` request that is canceled while it waits for its turn never delays the next one. When two or more were waiting, their turns were kept, so a program with more calls than turns could end without any answer.
+- `Transport` applies its rules to `TransportOptions.Headers` in any spelling of the name. A map literal with the key `accept-encoding` was sent beside the transport's own `Accept-Encoding: identity`, and a server that compressed for it made every answer unreadable.
 - `IDChain.WaitFinal` asks again when a web server in front of the relay answers HTTP 502, 503 or 504 with a page of its own.
 - `IDChain.WaitFinal` waits out a rate limit that outlasts the transport's backoff or names more than a minute, for a minute at most, and asks again. It ended with `RateLimited`.
+- A read through several relays fails with `RateLimited` when one of them stayed rate limited, also when a later relay failed in another way, so `IDChain.WaitFinal` pauses in every order of the relays. The later failure hid the rate limit.
 - `Transport.Send` also applies the single-relay rule to `/transaction/submit` requests, moving to the next relay only when no connection could be established or the relay stays rate limited.
 - `IDRelay.Submit` (and direct `IDRelay.Read` or `IDRelay.Raw` calls with `"submit"`) now moves to the next relay only when the current relay certainly did not take the transactions (no connection could be established, wrong chain, or persistent HTTP 429). Lost connections, server errors, redirects, and unreadable or oversized answers are returned immediately as uncertain outcomes; reads keep failover across relays.
 - `ReadOfferBytes`, `ReadOffer` and `IDSignedOffer.Verify` refuse offers carrying a public key that does not hash to the maker with `BuildRefused` (`problem: "offer-maker"`).
@@ -13,6 +16,7 @@
 - `/account/received` answer types (`IDReceivedAnswer`, `IDReceivedRow`, `IDReceivedKind`) accept `asset_create`, `time_lock_claim`, `htlc_claim`, `htlc_refund`, `swap` and unknown future kinds.
 - Missing locks (`/lock`, HTTP 404 code `2006`) report `message: "lock_not_found"` in `Error.Details` (`IDNodeError`, `(*Error).NodeDetails`, `NodeErrorCodeLockNotFound`, `NodeErrorLockNotFound`).
 - Typed node answers (`IDValidator`, `IDValidatorAnswer`, `IDValidatorPage`, `IDRoundSeat`, `IDRoundAnswer`, `IDValidatorRound`, `IDValidatorRounds`, `IDSnapshotValidator`, `IDValidatorSnapshotAnswer`, `IDIndexerStatus`) and `IDNodeTransaction.Metadata.AssetTotals` keep `resignation`, `vote_offline`, `release`, `within_cutoff`, `consensus_key_id`, `vote_weight`, `ranking_rank` and `asset_totals`, leaving omitted fields `nil`.
+- `IDNetworkStatusMetadata` keeps `release`, `indexed_lag` and `unknown_activation` (`IDUnknownActivation`), and `IDLock` keeps `created`, `closed` (`IDLockEvent`) and `safe_claim_until_height`, leaving omitted fields `nil`.
 - `/validator/list` accepts unranked newly active validators sorted by name alongside resigned validators, and `/validator/voters` accepts equal-weight ties ordered by decoded address bytes.
 - `/transaction/submit` requires one verdict per submitted transaction (`BadResponse` on missing or extra verdicts, including an empty HTTP 422) while allowing repeated `excess` hashes when duplicate transactions hit pool limits.
 - Error answers whose listed Mesh error code disagrees with the HTTP status (including non-429 answers carrying code `5000`) fail with `BadResponse` and stop `IDChain.WaitFinal`, and unlisted codes retry only on HTTP `502`, `503` or `504`.
@@ -20,12 +24,16 @@
 - Paged relay reads refuse non-empty pages past `total_count`, `/account/all-balances` checks `"spendable"` currencies and unique group assets (leaving `locked_as_sender` and `locked_as_recipient` unfiltered), and filtered `/asset/list` reads check returned `creator` and `symbol` against the filter (`BadResponse`).
 - `SDK.Vote` answers the operation `voter` (`"validator"` or `"ordinary"`). It failed with `InvalidArgument` for every account.
 - `VoteSnapshot` and `VoteValidatorRecord` support optional `VoteOffline` (`voteOffline`); validators marked offline are excluded across all four modes and flagged with `VoteShortfallOffline` (`"offline"`) in `evaluate` and `check`.
+- `VoteReason` and `VoteShortfall` keep the values of their kind in `Fields`. A selection that was stored through these types lost them, and the TypeScript SDK refused it.
 - `SDK.Vote` compares validator addresses case-insensitively (`ValidatorCannotVote` and `duplicate-address`), rejects rank `0` and duplicate ranks (`InvalidSnapshot`, `field: "rank"`), and `no-penalty-record` reasons state that no penalty record was provided in the snapshot rather than claiming the network keeps none.
 - Paged `IDRelay` reads (`IDPage` or `page` maps, including `IDRelay.AccountLocks`) let the core supply its defaults when `offset` (`0`) or `limit` (`100`) is omitted, while refusing an explicit zero `limit`.
 - A memo or an asset name that is not UTF-8 is refused with `InvalidArgument` (`details.field`) before anything is encoded. Go's JSON encoder replaced such bytes, so the text that was signed differed from the text that was passed.
 - A read on a released `IDRelay` returns an error. It panicked. Releasing a relay twice does nothing the second time.
+- `DecodeNodeTransaction`, `NodeActivity` and `VerifyNodeTransaction` return `BadResponse` when the ID of the signed bytes differs from the node's transaction hash.
 - `IDRelay.DraftOptions` and `IDRelay.TimeLockWindow` read the relay's configuration on each call, so they follow a milestone that begins after the connection. This is one more request for each call.
 - `LoadIDChain` answers `InvalidNetwork` when the description is not one JSON object with unique fields.
 - Block and transaction reads support negotiated history v1. Sealing is not active on any network.
 - `IDNodeTransaction.Metadata.Size` is an optional `*int`. Check for nil when the original signed length is unknown. The length of a decoded signed transaction remains available as `IDTransactionSummary.Length`.
+- `IDTransactionSummary.ActivityFor` and `IDChain.NodeActivity` take the viewer's address in upper case too. The maker of a swap was shown the taker's side of it.
 - `NodeActivity` reads sealed transaction bodies and operations. `DecodeNodeTransaction` and `VerifyNodeTransaction` return `SealedTransaction` when the witness is no longer stored.
+- Transaction views refuse a fee, a burn, exit, hash lock or swap amount, and the credit of a claimed or refunded lock that is not a decimal number of at most 128 bits (`BadResponse`). Transfers, time locks and asset distributions were held to this already.

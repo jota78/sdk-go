@@ -194,9 +194,11 @@ func (c *IDChain) CheckHTLCExpiry(ctx context.Context, sender string, nextHeight
 	return c.sdk.call(ctx, "idCheckHtlcExpiry", args, nil)
 }
 
-// CheckOfferExpiry reports whether a swap offer is still open when the next block is at
+// CheckOfferExpiry reports whether a swap offer has not expired when the next block is at
 // nextHeight: the node takes a swap only below the offer's expiry height. A refusal is
-// BuildRefused with the problem "offer-expired" (details: expiry and height).
+// BuildRefused with the problem "offer-expired" (details: expiry and height). It does not see
+// whether the offer was taken or cancelled: that is so once the maker's confirmed nonce is no
+// longer the nonce in the offer (the node then refuses the swap with offer_nonce_mismatch).
 func (c *IDChain) CheckOfferExpiry(ctx context.Context, nextHeight uint64, expiryHeight uint32) error {
 	return c.sdk.call(ctx, "idCheckOfferExpiry", map[string]any{"nextHeight": strconv.FormatUint(nextHeight, 10), "expiryHeight": expiryHeight}, nil)
 }
